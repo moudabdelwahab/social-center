@@ -19,6 +19,7 @@
 // التي تنتهي خلال 7 أيام (long-lived ~60 يوماً).
 // ============================================================
 import { adminClient, graphGet, graphPost, requireUser } from '../_shared/meta.ts';
+import { corsHeaders, json } from '../_shared/cors.ts';
 import { encryptToken } from '../_shared/crypto.ts';
 import { computeNextRun, generatePostText } from '../_shared/ai.ts';
 import { instagramToken, listConnections, pageToken, userToken } from '../_shared/connections.ts';
@@ -27,9 +28,6 @@ const WORKER_SECRET = Deno.env.get('WORKER_SECRET') ?? '';
 const GRAPH_APP_ID = Deno.env.get('META_APP_ID') ?? '';
 const GRAPH_APP_SECRET = Deno.env.get('META_APP_SECRET') ?? '';
 const BATCH = 10;
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 type Job = {
   id: number; workspace_id: string; campaign_id: string | null;
@@ -351,11 +349,15 @@ async function runAiGenerate(admin: ReturnType<typeof adminClient>, job: Job) {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+  // ---------- preflight: يُرد قبل أي منطق ----------
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders(req) });
+  }
+  if (req.method !== 'POST') return json(req, { error: 'method_not_allowed' }, 405);
   // المصادقة: سرّ الـWorker، أو JWT مستخدم (تشغيل يدوي).
   const secretOk = WORKER_SECRET && req.headers.get('x-worker-secret') === WORKER_SECRET;
   const user = secretOk ? { id: 'worker' } : await requireUser(req);
-  if (!user) return json({ error: 'unauthorized' }, 401);
+  if (!user) return json(req, { error: 'unauthorized' }, 401);
 
   const admin = adminClient();
   // مسح قواعد الأتمتة المستحقة أولاً — فالمهام الجديدة التي ينشئها
@@ -371,7 +373,7 @@ Deno.serve(async (req: Request) => {
   const { data: jobs, error } = await admin.from('jobs')
     .select('*').in('status', ['pending', 'retrying']).lte('run_at', new Date().toISOString())
     .order('run_at', { ascending: true }).limit(BATCH);
-  if (error) return json({ error: 'jobs_load_failed' }, 500);
+  if (error) return json(req, { error: 'jobs_load_failed' }, 500);
 
   const results: { job: number; action: string; ok: boolean; error?: string }[] = [];
   const workspaces = new Set<string>();
@@ -389,5 +391,5 @@ Deno.serve(async (req: Request) => {
   // تجديد الرموز المقتربة من الانتهاء لكل مساحة عمل عولجت.
   for (const ws of workspaces) await refreshTokenIfNeeded(admin, ws);
 
-  return json({ ok: true, processed: results.length, results });
+  return json(req, { ok: true, processed: results.length, results });
 });

@@ -7,11 +7,16 @@
 // في لوحة تطبيق Meta. بلا نشر له يفشل App Review.
 // ============================================================
 import { adminClient, appCreds, parseSignedRequest } from '../_shared/meta.ts';
+import { corsHeaders } from '../_shared/cors.ts';
 
 Deno.serve(async (req: Request) => {
+  // ---------- preflight: يُرد قبل أي منطق ----------
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders(req) });
+  }
   if (req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'POST with signed_request required' }), {
-      status: 405, headers: { 'Content-Type': 'application/json' },
+      status: 405, headers: { ...corsHeaders(req), 'Content-Type': 'application/json' },
     });
   }
   let signedRequest = '';
@@ -23,17 +28,17 @@ Deno.serve(async (req: Request) => {
       signedRequest = (await req.formData()).get('signed_request')?.toString() ?? '';
     }
   } catch {
-    return new Response('Bad Request', { status: 400 });
+    return new Response('Bad Request', { status: 400, headers: corsHeaders(req) });
   }
-  if (!signedRequest) return new Response('Bad Request', { status: 400 });
+  if (!signedRequest) return new Response('Bad Request', { status: 400, headers: corsHeaders(req) });
 
   let payload: Record<string, unknown> | null = null;
   try {
     payload = await parseSignedRequest(appCreds().appSecret, signedRequest);
   } catch {
-    return new Response('Unauthorized', { status: 401 });
+    return new Response('Unauthorized', { status: 401, headers: corsHeaders(req) });
   }
-  if (!payload?.user_id) return new Response('Unauthorized', { status: 401 });
+  if (!payload?.user_id) return new Response('Unauthorized', { status: 401, headers: corsHeaders(req) });
   const metaUserId = String(payload.user_id);
   const confirmationCode = crypto.randomUUID();
 
@@ -59,5 +64,5 @@ Deno.serve(async (req: Request) => {
   return new Response(JSON.stringify({
     url: `${frontend}/pages/data-deletion.html`,
     confirmation_code: confirmationCode,
-  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }), { status: 200, headers: { ...corsHeaders(req), 'Content-Type': 'application/json' } });
 });

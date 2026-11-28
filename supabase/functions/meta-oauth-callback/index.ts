@@ -7,6 +7,7 @@
 // الرموز لا تظهر للواجهة ولا تُسجَّل إطلاقًا.
 // ============================================================
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { corsHeaders } from '../_shared/cors.ts';
 import { encryptToken } from '../_shared/crypto.ts';
 
 const META_APP_ID = Deno.env.get('META_APP_ID') ?? '';
@@ -29,8 +30,14 @@ const SCOPES_LIST = [
 const WEBHOOK_FIELDS = 'feed,messages'; // حقول اشتراك الصفحة في التطبيق
 
 /** تحويل المتصفح إلى الواجهة بنتيجة غير حساسة فقط */
-const go = (params: Record<string, string>) =>
-  Response.redirect(`${FRONTEND}/pages/accounts.html?${new URLSearchParams(params)}`, 302);
+const go = (req: Request, params: Record<string, string>) =>
+  new Response(null, {
+    status: 302,
+    headers: {
+      Location: `${FRONTEND}/pages/accounts.html?${new URLSearchParams(params)}`,
+      ...corsHeaders(req),
+    },
+  });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -195,7 +202,11 @@ async function subscribePage(pageId: string, pageToken: string): Promise<{ ok: b
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method !== 'GET') return new Response('Method Not Allowed', { status: 405 });
+  // ---------- preflight: يُرد قبل أي منطق ----------
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders(req) });
+  }
+  if (req.method !== 'GET') return new Response('Method Not Allowed', { status: 405, headers: corsHeaders(req) });
   const url = new URL(req.url);
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
@@ -206,11 +217,11 @@ Deno.serve(async (req: Request) => {
   // أي error آخر من Meta (مثلاً server_error) خطأ حقيقي لا يُترجم "cancelled".
   if (metaError_) {
     const desc = url.searchParams.get('error_description') ?? '';
-    if (metaError_ === 'access_denied') return go({ meta: 'cancelled' });
+    if (metaError_ === 'access_denied') return go(req, { meta: 'cancelled' });
     console.error('[oauth-callback] meta returned error: ' + metaError_ + ' ' + desc);
-    return go({ meta: 'error', reason: 'meta_error', error: metaError_ });
+    return go(req, { meta: 'error', reason: 'meta_error', error: metaError_ });
   }
-  if (!code || !state) return go({ meta: 'error', reason: 'missing_params' });
+  if (!code || !state) return go(req, { meta: 'error', reason: 'missing_params' });
 
   // إعدادات ناقصة → نُبلغ بوضوح بدل فشل غامض (بلا كشف أي قيمة)
   if (!META_APP_ID || !META_APP_SECRET) {
@@ -218,7 +229,7 @@ Deno.serve(async (req: Request) => {
       META_APP_ID: META_APP_ID ? 'set' : 'missing',
       META_APP_SECRET: META_APP_SECRET ? 'set' : 'missing',
     }));
-    return go({ meta: 'error', reason: 'config' });
+    return go(req, { meta: 'error', reason: 'config' });
   }
 
   const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession: false } });
@@ -228,13 +239,13 @@ Deno.serve(async (req: Request) => {
     //    الاستهلاك قبل التبديل يضمن أن الـcode لا يُبدَّل إلا مرة واحدة.
     const { data: st } = await admin.from('oauth_states').select('*').eq('state', state).maybeSingle();
     if (!st || st.used_at || new Date(st.expires_at) < new Date()) {
-      return go({ meta: 'error', reason: 'invalid_state' });
+      return go(req, { meta: 'error', reason: 'invalid_state' });
     }
     const { data: claimed } = await admin.from('oauth_states')
       .update({ used_at: new Date().toISOString() })
       .eq('state', state).is('used_at', null).select('state');
     // سباق بين طلبين بنفس الـstate: الخاسر لا يُبدّل الـcode إطلاقًا
-    if (!claimed?.length) return go({ meta: 'error', reason: 'invalid_state' });
+    if (!claimed?.length) return go(req, { meta: 'error', reason: 'invalid_state' });
 
     // 2) تبديل الكود برمز قصير (الخادم فقط — App Secret لا يغادر الدالة)
     //    redirect_uri هنا مطابق حرفيًا لِما أُرسل في رابط التفويض (نفس الثابت في meta-oauth-start)
@@ -255,7 +266,7 @@ Deno.serve(async (req: Request) => {
         ? new Date(Date.now() + Number(longTok.expires_in) * 1000).toISOString() : null;
     } catch {
       // سُجّل بالفعل بتفاصيل Meta الآمنة في graphGet
-      return go({ meta: 'error', reason: 'exchange_failed' });
+      return go(req, { meta: 'error', reason: 'exchange_failed' });
     }
 
     // 4) هوية مستخدم Meta + الصلاحيات الممنوحة فعلًا (نرصد ما رُفض)
@@ -263,7 +274,7 @@ Deno.serve(async (req: Request) => {
     try {
       me = await graphGet('me', '/me', { fields: 'id,name', access_token: userToken });
     } catch (e) {
-      return go({ meta: 'error', reason: (e as MetaErr).code === 190 ? 'token_invalid' : 'graph_failed' });
+      return go(req, { meta: 'error', reason: (e as MetaErr).code === 190 ? 'token_invalid' : 'graph_failed' });
     }
 
     let grantedScopes: string[] = [];
@@ -285,7 +296,7 @@ Deno.serve(async (req: Request) => {
       try {
         data = await graphPage('me_accounts', next);
       } catch (e) {
-        if ((e as MetaErr).code === 190) return go({ meta: 'error', reason: 'token_invalid' });
+        if ((e as MetaErr).code === 190) return go(req, { meta: 'error', reason: 'token_invalid' });
         // لا نكمل بصفحات فارغة ونعيد "connected": فشل القراءة خطأ
         // يُبلَّغ للمستخدم بدل ربط فارغ يبدو ناجحاً.
         accountsFailed = true;
@@ -334,7 +345,7 @@ Deno.serve(async (req: Request) => {
     // فشل اكتشاف الصفحات كلياً (لا /me/accounts ولا granular) = خطأ
     // يُبلَّغ، لا ربط "ناجح" بلا أي أصل.
     if (pages.length === 0 && accountsFailed) {
-      return go({ meta: 'error', reason: 'graph_failed' });
+      return go(req, { meta: 'error', reason: 'graph_failed' });
     }
 
     // 6) الحسابات الإعلانية المتاحة للمستخدم/النشاط — عبر ads_read
@@ -383,7 +394,7 @@ Deno.serve(async (req: Request) => {
       }
     } catch (e) {
       console.error('[oauth-callback] token encryption failed:', (e as Error).message);
-      return go({ meta: 'error', reason: 'config' });
+      return go(req, { meta: 'error', reason: 'config' });
     }
     const { error: connErr } = await admin.from('meta_connections').upsert({
       workspace_id: st.workspace_id, user_id: st.user_id,
@@ -393,7 +404,7 @@ Deno.serve(async (req: Request) => {
       status: 'active', token_expires_at: expiresAt,
       last_sync_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     }, { onConflict: 'workspace_id,meta_user_id' });
-    if (connErr) { console.error('[oauth-callback] connection upsert:', connErr.code, connErr.message); return go({ meta: 'error', reason: 'db' }); }
+    if (connErr) { console.error('[oauth-callback] connection upsert:', connErr.code, connErr.message); return go(req, { meta: 'error', reason: 'db' }); }
 
     // 9) ربط الأصول بجدول social_accounts (بيانات عرض فقط — بلا رموز)
     //    يعتمد على uq_social_accounts_external كفهرس فريد غير جزئي (انظر الهجرة)
@@ -475,7 +486,7 @@ Deno.serve(async (req: Request) => {
       if (auditErr) console.error('[oauth-callback] audit insert:', auditErr.code, auditErr.message);
     } catch (e) { console.error('[oauth-callback] audit exception:', (e as Error).message); }
 
-    return go({
+    return go(req, {
       meta: 'connected',
       assets: String(linked),
       pages: String(pages.length),
@@ -488,6 +499,6 @@ Deno.serve(async (req: Request) => {
   } catch (e) {
     // خطأ غير متوقع خارج تبديل الرمز — لا نُسمّيه exchange_failed حتى لا يُضلّل التشخيص
     console.error('[oauth-callback] unexpected:', (e as Error).name, (e as Error).message);
-    return go({ meta: 'error', reason: 'internal' });
+    return go(req, { meta: 'error', reason: 'internal' });
   }
 });
