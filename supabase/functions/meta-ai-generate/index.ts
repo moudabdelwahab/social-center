@@ -14,11 +14,9 @@
 //     المفتاح أبداً — لا مشفراً ولا غيره.
 // ============================================================
 import { adminClient, requireUser } from '../_shared/meta.ts';
+import { corsHeaders, json } from '../_shared/cors.ts';
 import { encryptToken } from '../_shared/crypto.ts';
 import { AiProviderError, generatePostText } from '../_shared/ai.ts';
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 type SaveProviderBody = {
   provider_id?: unknown;
@@ -32,6 +30,7 @@ async function saveProvider(
   admin: ReturnType<typeof adminClient>,
   userId: string,
   body: SaveProviderBody,
+  req: Request,
 ) {
   const name = String(body.name ?? '').trim();
   const baseUrl = String(body.base_url ?? '').trim();
@@ -39,13 +38,13 @@ async function saveProvider(
   const apiKey = String(body.api_key ?? '').trim();
   const providerId = body.provider_id ? String(body.provider_id) : '';
   if (!name || !baseUrl || !model) {
-    return json({ error: 'provider_fields_required', message: 'الاسم والرابط والموديل مطلوبة' }, 400);
+    return json(req, { error: 'provider_fields_required', message: 'الاسم والرابط والموديل مطلوبة' }, 400);
   }
   if (!/^https?:\/\//i.test(baseUrl)) {
-    return json({ error: 'provider_url_invalid', message: 'رابط المزود يجب أن يبدأ بـ http(s)://' }, 400);
+    return json(req, { error: 'provider_url_invalid', message: 'رابط المزود يجب أن يبدأ بـ http(s)://' }, 400);
   }
   if (!providerId && !apiKey) {
-    return json({ error: 'provider_key_required', message: 'مفتاح الـ API مطلوب عند إضافة مزود جديد' }, 400);
+    return json(req, { error: 'provider_key_required', message: 'مفتاح الـ API مطلوب عند إضافة مزود جديد' }, 400);
   }
   const patch: Record<string, unknown> = {
     name, base_url: baseUrl.replace(/\/+$/, ''), model,
@@ -57,44 +56,48 @@ async function saveProvider(
     const { data, error } = await admin.from('ai_providers').update(patch)
       .eq('id', providerId).eq('user_id', userId)
       .select('id,name,base_url,model,is_active,created_at').single();
-    if (error || !data) return json({ error: 'provider_not_found' }, 404);
+    if (error || !data) return json(req, { error: 'provider_not_found' }, 404);
     row = data;
   } else {
     const { data, error } = await admin.from('ai_providers').insert({
       user_id: userId, is_active: true, ...patch,
     }).select('id,name,base_url,model,is_active,created_at').single();
-    if (error || !data) return json({ error: 'provider_save_failed' }, 500);
+    if (error || !data) return json(req, { error: 'provider_save_failed' }, 500);
     row = data;
   }
-  return json({ ok: true, provider: row });
+  return json(req, { ok: true, provider: row });
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+  // ---------- preflight: يُرد قبل أي منطق ----------
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders(req) });
+  }
+  if (req.method !== 'POST') return json(req, { error: 'method_not_allowed' }, 405);
   const user = await requireUser(req);
-  if (!user) return json({ error: 'unauthenticated' }, 401);
+  if (!user) return json(req, { error: 'unauthenticated' }, 401);
 
   let body: Record<string, unknown>;
   try {
     body = await req.json();
   } catch {
-    return json({ error: 'bad_request' }, 400);
+    return json(req, { error: 'bad_request' }, 400);
   }
   const admin = adminClient();
 
   // حفظ مزود (التشفير يتم هنا على الخادم).
   if (body.op === 'save_provider') {
     try {
-      return await saveProvider(admin, user.id, body as SaveProviderBody);
+      return await saveProvider(admin, user.id, body as SaveProviderBody, req);
     } catch (e) {
       console.error('[meta-ai-generate] save_provider failed', (e as Error).message);
-      return json({ error: 'provider_save_failed' }, 500);
+      return json(req, { error: 'provider_save_failed' }, 500);
     }
   }
 
   // توليد نص منشور.
   const topic = String(body.topic ?? '').trim();
-  if (!topic) return json({ error: 'topic_required', message: 'اكتب موضوع المنشور أولاً' }, 400);
+  if (!topic) return json(req, { error: 'topic_required', message: 'اكتب موضوع المنشور أولاً' }, 400);
   const language = body.language === 'en' ? 'en' : 'ar';
   const platform = body.platform === 'instagram' ? 'instagram' : 'meta';
   try {
@@ -105,25 +108,25 @@ Deno.serve(async (req: Request) => {
       language,
       providerId: body.provider_id ? String(body.provider_id) : null,
     });
-    return json({ ok: true, ...out });
+    return json(req, { ok: true, ...out });
   } catch (e) {
     const msg = (e as Error).message;
     if (msg === 'no_active_ai_provider') {
-      return json({ error: msg, message: 'لا يوجد مزود ذكاء اصطناعي نشط — أضفه من الإعدادات أولاً' }, 400);
+      return json(req, { error: msg, message: 'لا يوجد مزود ذكاء اصطناعي نشط — أضفه من الإعدادات أولاً' }, 400);
     }
     if (msg === 'ai_provider_not_found') {
-      return json({ error: msg, message: 'المزود المحدد غير موجود' }, 404);
+      return json(req, { error: msg, message: 'المزود المحدد غير موجود' }, 404);
     }
     if (msg === 'ai_provider_key_missing') {
-      return json({ error: msg, message: 'المزود بلا مفتاح — أدخل المفتاح من الإعدادات' }, 400);
+      return json(req, { error: msg, message: 'المزود بلا مفتاح — أدخل المفتاح من الإعدادات' }, 400);
     }
     if (msg === 'ai_empty_response') {
-      return json({ error: msg, message: 'المزود أعاد رداً فارغاً — جرّب مرة أخرى' }, 502);
+      return json(req, { error: msg, message: 'المزود أعاد رداً فارغاً — جرّب مرة أخرى' }, 502);
     }
     if (e instanceof AiProviderError) {
-      return json({ error: 'ai_provider_error', message: msg.replace(/^ai_provider_error: /, '') }, 502);
+      return json(req, { error: 'ai_provider_error', message: msg.replace(/^ai_provider_error: /, '') }, 502);
     }
     console.error('[meta-ai-generate]', msg);
-    return json({ error: 'generate_failed' }, 500);
+    return json(req, { error: 'generate_failed' }, 500);
   }
 });

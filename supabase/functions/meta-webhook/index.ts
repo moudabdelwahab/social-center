@@ -8,6 +8,7 @@
 // SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY.
 // ============================================================
 import { adminClient, verifyWebhookSignature } from '../_shared/meta.ts';
+import { corsHeaders } from '../_shared/cors.ts';
 
 const VERIFY_TOKEN = Deno.env.get('META_WEBHOOK_VERIFY_TOKEN') ?? '';
 const APP_SECRET = Deno.env.get('META_APP_SECRET') ?? '';
@@ -31,6 +32,10 @@ async function workspaceForPage(pageId: string): Promise<string | null> {
 }
 
 Deno.serve(async (req: Request) => {
+  // ---------- preflight: يُرد قبل أي منطق ----------
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders(req) });
+  }
   const url = new URL(req.url);
 
   // ---------- تحقق Meta عند تسجيل Callback URL ----------
@@ -39,30 +44,30 @@ Deno.serve(async (req: Request) => {
     const token = url.searchParams.get('hub.verify_token');
     const challenge = url.searchParams.get('hub.challenge');
     if (mode === 'subscribe' && token && VERIFY_TOKEN && token === VERIFY_TOKEN && challenge) {
-      return new Response(challenge, { status: 200, headers: { 'Content-Type': 'text/plain' } });
+      return new Response(challenge, { status: 200, headers: { ...corsHeaders(req), 'Content-Type': 'text/plain' } });
     }
-    return new Response('Forbidden', { status: 403 });
+    return new Response('Forbidden', { status: 403, headers: corsHeaders(req) });
   }
 
-  if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
+  if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: corsHeaders(req) });
 
   // ---------- تحقق التوقيع على الجسم الخام قبل أي parse ----------
   const raw = new Uint8Array(await req.arrayBuffer());
   const signature = req.headers.get('X-Hub-Signature-256');
   if (!APP_SECRET || !(await verifyWebhookSignature(APP_SECRET, raw, signature))) {
     console.error('[meta-webhook] bad signature');
-    return new Response('Unauthorized', { status: 401 });
+    return new Response('Unauthorized', { status: 401, headers: corsHeaders(req) });
   }
 
   let body: { object?: string; entry?: Entry[] };
   try {
     body = JSON.parse(new TextDecoder().decode(raw));
   } catch {
-    return new Response('Bad Request', { status: 400 });
+    return new Response('Bad Request', { status: 400, headers: corsHeaders(req) });
   }
   // نستقبل page + instagram فقط؛ غيرها يُقبل ويُتجاهل.
   if (body.object !== 'page' && body.object !== 'instagram') {
-    return new Response('EVENT_RECEIVED', { status: 200 });
+    return new Response('EVENT_RECEIVED', { status: 200, headers: corsHeaders(req) });
   }
 
   const admin = adminClient();
@@ -104,5 +109,5 @@ Deno.serve(async (req: Request) => {
     if (error) console.error('[meta-webhook] inbox insert failed:', error.code, error.message);
   }
   // الرد فوراً — Meta تعيد إرسال الحدث عند التأخر.
-  return new Response('EVENT_RECEIVED', { status: 200 });
+  return new Response('EVENT_RECEIVED', { status: 200, headers: corsHeaders(req) });
 });
