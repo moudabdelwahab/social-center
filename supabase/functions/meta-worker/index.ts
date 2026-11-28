@@ -3,7 +3,8 @@
 // يحميه WORKER_SECRET عبر ترويسة x-worker-secret، أو JWT مستخدم
 // للتشغيل اليدوي من الواجهة. يُستدعى دورياً عبر pg_cron كل 5
 // دقائق — انظر migration 20260923150000 والـREADME).
-// يستهلك jobs بحالة pending (run_at <= الآن، بحد 10 لكل تشغيل):
+// يستهلك jobs بحالة pending أو retrying حلّ وقتها (run_at <= الآن،
+// بحد 10 لكل تشغيل):
 //   publish_post    → فيسبوك /{page}/feed أو إنستغرام Media Containers
 //   sync_account    → متابعون/حالة عبر Graph API
 //   refresh_metrics → /insights ثم analytics_daily
@@ -262,8 +263,10 @@ Deno.serve(async (req: Request) => {
   if (!user) return json({ error: 'unauthorized' }, 401);
 
   const admin = adminClient();
+  // المهام الفاشلة تدخل حالة retrying مع run_at مستقبلي (انظر failJob)،
+  // فيجب التقاطها هنا أيضاً بعد حلول وقت إعادة المحاولة — وإلا علقت للأبد.
   const { data: jobs, error } = await admin.from('jobs')
-    .select('*').eq('status', 'pending').lte('run_at', new Date().toISOString())
+    .select('*').in('status', ['pending', 'retrying']).lte('run_at', new Date().toISOString())
     .order('run_at', { ascending: true }).limit(BATCH);
   if (error) return json({ error: 'jobs_load_failed' }, 500);
 
