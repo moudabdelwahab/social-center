@@ -75,6 +75,16 @@ const DB = {
     runRuleNow: (ruleId) => DB.jobs.create({ action: 'ai_generate_post', payload: { rule_id: ruleId }, run_at: new Date().toISOString() }),
   },
 
+  /* ---------- الجداول المتكررة اليدوية ---------- */
+  recurring: {
+    list: () => q(sb.from('recurring_post_schedules').select('*, posts(content, scheduled_at, image_url)').eq('user_id', S.user.id).order('created_at', { ascending: false }), 'recurring.list'),
+    create: (d) => q(sb.from('recurring_post_schedules').insert({ user_id: S.user.id, workspace_id: S.workspace.id, ...d }).select().single(), 'recurring.create'),
+    update: (id, patch) => q(sb.from('recurring_post_schedules').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id), 'recurring.update'),
+    remove: (id) => q(sb.from('recurring_post_schedules').delete().eq('id', id), 'recurring.remove'),
+    /** إيقاف كل جداول بوست (عند إلغاء جدولته أو تحويلها لمرة واحدة). */
+    deactivateForPost: (postId) => q(sb.from('recurring_post_schedules').update({ active: false }).eq('post_id', postId).eq('active', true), 'recurring.deactivatePost'),
+  },
+
   /* ---------- حدود الخطة (كانت تُعرض فقط بلا إنفاذ) ---------- */
   async checkPlanLimit(kind) {
     const plan = await this.settings.plan().catch(() => null);
@@ -196,7 +206,11 @@ const DB = {
     },
     create: (d) => q(sb.from('jobs').insert({ workspace_id: S.workspace.id, ...d }).select().single(), 'jobs.create'),
     bulkCreate: (rows) => q(sb.from('jobs').insert(rows.map(r => ({ workspace_id: S.workspace.id, ...r }))), 'jobs.bulk'),
-    update: (id, patch) => q(sb.from('jobs').update(patch).eq('id', id), 'jobs.update')
+    update: (id, patch) => q(sb.from('jobs').update(patch).eq('id', id), 'jobs.update'),
+    /** إلغاء مهام النشر المعلقة لبوست (إلغاء جدولة واحدة دون المساس بالباقي). */
+    cancelForPost: (postId) => q(sb.from('jobs').update({ status: 'cancelled' }).eq('post_id', postId).in('status', ['pending', 'retrying']), 'jobs.cancelPost'),
+    /** إلغاء مهام النشر المعلقة لجدول متكرر (عند إيقافه/حذفه). */
+    cancelForSchedule: (scheduleId) => q(sb.from('jobs').update({ status: 'cancelled' }).eq('payload->>recurring_schedule_id', scheduleId).in('status', ['pending', 'retrying']), 'jobs.cancelSchedule'),
   },
 
   /* ---------- Notifications ---------- */
