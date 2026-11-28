@@ -62,17 +62,17 @@
     <h2><span class="n">2</span> الطريقة الأولى — الحذف من داخل المنصة (الأسرع)</h2>
     <div class="step-card">
       <h3><span class="sn">١</span> فصل الحسابات المربوطة</h3>
-      <p>من صفحة <strong>الحسابات والأصول</strong> ← اضغط «فصل» بجانب أي حساب. يؤدي ذلك فورًا إلى إبطال رموز الوصول المرتبطة به وإيقاف استخدامها نهائيًا.</p>
+      <p>من صفحة <strong>الحسابات والأصول</strong> ← اضغط «فصل» بجانب أي حساب. يستدعي الفصل دالة <span class="mono">meta-disconnect</span> التي تُبطل رمز الوصول لدى Meta ثم تحذفه لدينا. <strong>ملاحظة:</strong> إن لم تكن دوال Supabase منشورة بعد، يُفصل الحساب محلياً فقط ويُحذَّر المستخدم صراحةً بأن الرمز لم يُبطل لدى Meta بعد.</p>
     </div>
     <div class="step-card">
       <h3><span class="sn">٢</span> طلب حذف الحساب الكامل</h3>
-      <p>من <strong>الإعدادات ← الأمان</strong> اختر «حذف الحساب نهائيًا»، أو راسلنا مباشرة بالطريقة الثانية أدناه. يشمل الحذف حسابك ومساحة عملك وكل محتواها.</p>
+      <p>من <strong>الإعدادات ← الأمان</strong> اختر «حذف الحساب نهائيًا»: يفصل كل الحسابات المربوطة ويبطل رموزها لدى Meta ويسجّل طلب حذف برقم مرجعي. أو راسلنا مباشرة بالطريقة الثانية أدناه. يشمل الحذف حسابك ومساحة عملك وكل محتواها خلال 30 يوماً كحد أقصى.</p>
     </div>
 
     <h2><span class="n">3</span> الطريقة الثانية — طلب الحذف عبر البريد الإلكتروني</h2>
     <div class="step-card">
       <h3><span class="sn">١</span> أرسل طلبك</h3>
-      <p>راسلنا من البريد المسجَّل في حسابك على العنوان <a href="mailto:privacy@example.com" class="mono">privacy@example.com</a> بعنوان: <strong>«طلب حذف بيانات المستخدم»</strong>، متضمنًا البريد المرتبط بالحساب واسم مساحة العمل.</p>
+      <p>راسلنا من البريد المسجَّل في حسابك على العنوان <a href="mailto:PRIVACY_CONTACT_EMAIL" class="mono">PRIVACY_CONTACT_EMAIL</a> بعنوان: <strong>«طلب حذف بيانات المستخدم»</strong>، متضمنًا البريد المرتبط بالحساب واسم مساحة العمل.</p>
     </div>
     <div class="step-card">
       <h3><span class="sn">٢</span> التحقق والتأكيد</h3>
@@ -105,7 +105,8 @@
 
     <div class="legal-note">
       <strong>للتواصل بشأن حذف البيانات أو الخصوصية:</strong><br>
-      البريد الإلكتروني: <a href="mailto:privacy@example.com" class="mono">privacy@example.com</a><br>
+      البريد الإلكتروني: <a href="mailto:PRIVACY_CONTACT_EMAIL" class="mono">PRIVACY_CONTACT_EMAIL</a><br>
+      <span style="color:var(--brand)">تنبيه للمالك: استبدل PRIVACY_CONTACT_EMAIL ببريد الخصوصية الحقيقي قبل النشر ومراجعة تطبيق Meta — انظر README.</span><br>
       صفحات ذات صلة: <a href="privacy.html">سياسة الخصوصية</a> · <a href="terms.html">شروط الخدمة</a>
     </div>
   </div>
