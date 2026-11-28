@@ -1,3 +1,31 @@
-# Supabase Edge Functions — verify_jwt per function.
+# Supabase Edge Functions — إعدادات التحقق من JWT لكل دالة.
+# القاعدة: الدوال التي تستدعيها Meta مباشرة (بلا JWT) = false،
+# والدوال التي يستدعيها المستخدم المسجَّل = true.
+# بلا هذا الملف يبقى verify_jwt=true افتراضياً لكل الدوال، فيرفض
+# Supabase callback الـ OAuth قبل وصول الكود للدالة (401).
+
+[functions.meta-oauth-start]
+verify_jwt = true
+
 [functions.meta-oauth-callback]
 verify_jwt = false
+
+[functions.meta-webhook]
+verify_jwt = false
+
+[functions.meta-deauthorize]
+verify_jwt = false
+
+[functions.meta-data-deletion]
+verify_jwt = false
+
+[functions.meta-disconnect]
+verify_jwt = true
+
+[functions.meta-sync]
+verify_jwt = true
+
+[functions.meta-worker]
+verify_jwt = false
+# الـWorker يحميه WORKER_SECRET عبر ترويسة x-worker-secret (أو JWT
+# مستخدم للتشغيل اليدوي) — انظر supabase/functions/meta-worker/index.ts
