@@ -21,6 +21,61 @@ const DB = {
     return S;
   },
 
+  /* ---------- استدعاء Edge Function بجلسة المستخدم ---------- */
+  async invoke(fn, body = {}) {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) throw new Error('انتهت الجلسة — سجّل الدخول من جديد');
+    const res = await fetch(`${SCC_SUPABASE_URL}/functions/v1/${fn}`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${session.access_token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const e = new Error(data.error || 'تعذّر تنفيذ العملية على الخادم');
+      e.code = data.error; e.status = res.status; e.data = data;
+      throw e;
+    }
+    return data;
+  },
+
+  /* ---------- دوال Meta (Edge Functions) ---------- */
+  meta: {
+    /** فصل حساب مع إبطال رمزه لدى Meta. */
+    disconnect: (accountId) => DB.invoke('meta-disconnect', { account_id: accountId }),
+    /** مزامنة حقيقية لحساب واحد عبر Graph API. */
+    sync: (accountId) => DB.invoke('meta-sync', { account_id: accountId }),
+    /** تشغيل يدوي للـWorker (يستهلك المهام المعلقة الآن). */
+    runWorker: () => DB.invoke('meta-worker', {}),
+  },
+
+  /* ---------- حدود الخطة (كانت تُعرض فقط بلا إنفاذ) ---------- */
+  async checkPlanLimit(kind) {
+    const plan = await this.settings.plan().catch(() => null);
+    if (!plan) return; // بلا خطة محملة لا نفرض حداً — ولا نمنع الاستخدام
+    if (kind === 'accounts') {
+      const n = await this.accounts.list().then((r) => r.length);
+      if (n >= (plan.max_accounts ?? Infinity)) throw new Error(`وصلتَ لحد الخطة (${plan.max_accounts} حسابات) — رقِّ خطتك لإضافة المزيد`);
+    }
+    if (kind === 'campaigns') {
+      const n = await this.campaigns.list().then((r) => r.length);
+      if (n >= (plan.max_campaigns ?? Infinity)) throw new Error(`وصلتَ لحد الخطة (${plan.max_campaigns} حملات) — رقِّ خطتك لإضافة المزيد`);
+    }
+    if (kind === 'users') {
+      const team = await this.settings.team().catch(() => []);
+      if (team.length >= (plan.max_users ?? Infinity)) throw new Error(`وصلتَ لحد الخطة (${plan.max_users} أعضاء) — رقِّ خطتك لدعوة المزيد`);
+    }
+  },
+
+  /* ---------- Inbox ---------- */
+  inbox: {
+    list: () => q(sb.from('inbox_messages').select('*').eq('workspace_id', S.workspace.id).order('created_at', { ascending: false }).limit(100), 'inbox.list'),
+    markRead: (id) => q(sb.from('inbox_messages').update({ read_at: new Date().toISOString() }).eq('id', id), 'inbox.read'),
+  },
+
   /* ---------- Accounts ---------- */
   accounts: {
     list: (f = {}) => {
@@ -31,7 +86,7 @@ const DB = {
       return q(s2, 'accounts.list');
     },
     get: (id) => q(sb.from('social_accounts').select('*').eq('id', id).single(), 'accounts.get'),
-    create: (d) => q(sb.from('social_accounts').insert({ workspace_id: S.workspace.id, ...d }).select().single(), 'accounts.create'),
+    create: async (d) => { await DB.checkPlanLimit('accounts'); return q(sb.from('social_accounts').insert({ workspace_id: S.workspace.id, ...d }).select().single(), 'accounts.create'); },
     update: (id, patch) => q(sb.from('social_accounts').update(patch).eq('id', id), 'accounts.update'),
     remove: (id) => q(sb.from('social_accounts').update({ deleted_at: new Date().toISOString(), status: 'paused' }).eq('id', id), 'accounts.remove'),
     campaignsOf: (id) => q(sb.from('campaign_accounts').select('campaigns(id,name,status,client)').eq('account_id', id), 'accounts.campaigns'),
@@ -75,6 +130,7 @@ const DB = {
       return c;
     },
     create: async (d, accountIds = []) => {
+      await DB.checkPlanLimit('campaigns');
       const c = await q(sb.from('campaigns').insert({ workspace_id: S.workspace.id, created_by: S.user.id, ...d }).select().single(), 'campaigns.create');
       if (accountIds.length) await q(sb.from('campaign_accounts').insert(accountIds.map(a => ({ campaign_id: c.id, account_id: a }))), 'campaigns.assets');
       return c;
