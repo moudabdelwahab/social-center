@@ -7,6 +7,7 @@
 // الرموز لا تظهر للواجهة ولا تُسجَّل إطلاقًا.
 // ============================================================
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { encryptToken } from '../_shared/crypto.ts';
 
 const META_APP_ID = Deno.env.get('META_APP_ID') ?? '';
 const META_APP_SECRET = Deno.env.get('META_APP_SECRET') ?? '';
@@ -16,7 +17,15 @@ const FRONTEND = Deno.env.get('FRONTEND_URL') ?? 'https://social.md3.in';
 const GRAPH = 'https://graph.facebook.com/v26.0';
 const REDIRECT_URI = `${SUPABASE_URL}/functions/v1/meta-oauth-callback`;
 
-const SCOPES_LIST = ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'read_insights', 'instagram_basic', 'instagram_content_publish', 'ads_read'];
+const SCOPES_LIST = [
+  'pages_show_list', 'pages_manage_posts', 'pages_read_engagement',
+  'pages_manage_metadata', 'pages_manage_engagement', 'pages_messaging',
+  'pages_read_user_content', 'read_insights', 'instagram_basic',
+  'instagram_content_publish', 'instagram_manage_comments',
+  'instagram_manage_messages', 'business_management', 'ads_read',
+]; // مصفوفة دائماً — تُخزَّن في العمود scopes text[] كما هي.
+// (الإصلاح: الكود السابق كان يخزّن SCOPES_LIST سلسلة نصية عند غياب
+//  الصلاحيات الممنوحة، فيختلط نوع العمود بين نص ومصفوفة.)
 const WEBHOOK_FIELDS = 'feed,messages'; // حقول اشتراك الصفحة في التطبيق
 
 /** تحويل المتصفح إلى الواجهة بنتيجة غير حساسة فقط */
@@ -193,8 +202,14 @@ Deno.serve(async (req: Request) => {
   const metaError_ = url.searchParams.get('error');
   const deniedScopes = url.searchParams.get('denied_scopes'); // صلاحيات رفضها المستخدم
 
-  // المستخدم ألغى التفويض من نافذة Meta
-  if (metaError_) return go({ meta: 'cancelled' });
+  // المستخدم ألغى التفويض من نافذة Meta — access_denied فقط هو الإلغاء.
+  // أي error آخر من Meta (مثلاً server_error) خطأ حقيقي لا يُترجم "cancelled".
+  if (metaError_) {
+    const desc = url.searchParams.get('error_description') ?? '';
+    if (metaError_ === 'access_denied') return go({ meta: 'cancelled' });
+    console.error('[oauth-callback] meta returned error: ' + metaError_ + ' ' + desc);
+    return go({ meta: 'error', reason: 'meta_error', error: metaError_ });
+  }
   if (!code || !state) return go({ meta: 'error', reason: 'missing_params' });
 
   // إعدادات ناقصة → نُبلغ بوضوح بدل فشل غامض (بلا كشف أي قيمة)
@@ -260,6 +275,7 @@ Deno.serve(async (req: Request) => {
     // 5) الصفحات (ترقيم كامل) + إنستغرام الأعمال المرتبط بكل صفحة
     const pages: Record<string, unknown>[] = [];
     let pagedCalls = 0;
+    let accountsFailed = false; // فشل /me/accounts بخطأ غير 190
     let next: string | null = `${GRAPH}/me/accounts?${new URLSearchParams({
       fields: 'id,name,access_token,tasks,followers_count,username,instagram_business_account{id,username,name,profile_picture_url}',
       limit: '100', access_token: userToken,
@@ -270,7 +286,10 @@ Deno.serve(async (req: Request) => {
         data = await graphPage('me_accounts', next);
       } catch (e) {
         if ((e as MetaErr).code === 190) return go({ meta: 'error', reason: 'token_invalid' });
-        break; // نكمل بما وصل بدل إسقاط التدفق كله
+        // لا نكمل بصفحات فارغة ونعيد "connected": فشل القراءة خطأ
+        // يُبلَّغ للمستخدم بدل ربط فارغ يبدو ناجحاً.
+        accountsFailed = true;
+        break;
       }
       for (const p of data?.data ?? []) {
         pages.push({
@@ -309,7 +328,14 @@ Deno.serve(async (req: Request) => {
       page_names: pages.map((p) => String(p.name ?? '')),
       with_page_token: pages.filter((p) => !!p.access_token).length,
       with_instagram: pages.filter((p) => !!p.instagram).length,
+      accounts_failed: accountsFailed,
     });
+
+    // فشل اكتشاف الصفحات كلياً (لا /me/accounts ولا granular) = خطأ
+    // يُبلَّغ، لا ربط "ناجح" بلا أي أصل.
+    if (pages.length === 0 && accountsFailed) {
+      return go({ meta: 'error', reason: 'graph_failed' });
+    }
 
     // 6) الحسابات الإعلانية المتاحة للمستخدم/النشاط — عبر ads_read
     const adAccounts: Record<string, unknown>[] = [];
@@ -343,10 +369,26 @@ Deno.serve(async (req: Request) => {
     }
 
     // 8) حفظ/تحديث الاتصال — الرموز في meta_connections المقفل (service-role فقط)
+    // الرموز تُشفَّر بـ AES-GCM قبل التخزين (user_token_enc + access_token_enc
+    // لكل صفحة). غياب META_TOKEN_ENCRYPTION_KEY خطأ إعداد صريح — لا
+    // يُحفظ أي رمز plaintext بديلاً عنه.
+    let encryptedUserToken: string;
+    try {
+      encryptedUserToken = await encryptToken(userToken);
+      for (const p of pages) {
+        if (p.access_token) {
+          p.access_token_enc = await encryptToken(String(p.access_token));
+          delete p.access_token;
+        }
+      }
+    } catch (e) {
+      console.error('[oauth-callback] token encryption failed:', (e as Error).message);
+      return go({ meta: 'error', reason: 'config' });
+    }
     const { error: connErr } = await admin.from('meta_connections').upsert({
       workspace_id: st.workspace_id, user_id: st.user_id,
       meta_user_id: me.id, meta_user_name: me.name ?? null,
-      user_token: userToken, pages, ad_accounts: adAccounts,
+      user_token_enc: encryptedUserToken, pages, ad_accounts: adAccounts,
       scopes: grantedScopes.length ? grantedScopes : SCOPES_LIST,
       status: 'active', token_expires_at: expiresAt,
       last_sync_at: new Date().toISOString(), updated_at: new Date().toISOString(),
@@ -439,6 +481,9 @@ Deno.serve(async (req: Request) => {
       pages: String(pages.length),
       webhook: `${subscribedCount}/${pages.length}`,
       ads: String(adAccounts.length),
+      // الصلاحيات المرفوضة تُمرَّر للواجهة لتعرضها صراحةً بدل ملاحظة
+      // مدفونة في سجل التدقيق فقط.
+      ...(deniedScopes ? { denied_scopes: deniedScopes } : {}),
     });
   } catch (e) {
     // خطأ غير متوقع خارج تبديل الرمز — لا نُسمّيه exchange_failed حتى لا يُضلّل التشخيص
