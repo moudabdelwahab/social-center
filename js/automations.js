@@ -7,7 +7,7 @@
   await new Promise(r => document.addEventListener('scc:ready', r, { once: true }));
   const root = document.getElementById('automations-root');
   if (!root) return;
-  let rules = [], providers = [], accs = [];
+  let rules = [], providers = [], accs = [], scheds = [];
   const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 
   /* نفس خوارزمية computeNextRun في supabase/functions/_shared/ai.ts:
@@ -28,7 +28,7 @@
   async function render() {
     root.innerHTML = '<div class="skeleton" style="min-height:280px"></div>';
     try {
-      [rules, providers, accs] = await Promise.all([DB.ai.rules.list(), DB.ai.providers.list().catch(() => []), DB.accounts.list()]);
+      [rules, providers, accs, scheds] = await Promise.all([DB.ai.rules.list(), DB.ai.providers.list().catch(() => []), DB.accounts.list(), DB.recurring.list().catch(() => [])]);
     } catch (e) { toast(e.message, { type: 'err' }); return; }
     root.innerHTML = `
       <div class="between mb-2 wrap">
@@ -60,6 +60,36 @@
                 <button class="btn btn-danger btn-xs" onclick="deleteRule('${r.id}')">${icon('trash', 12)}</button>` : ''}
             </div>
           </div>`).join('') || emptyState('zap', 'لا قواعد أتمتة بعد', 'أنشئ قاعدة ليولّد الذكاء الاصطناعي منشوراتك وينشرها تلقائياً', can('editor') ? `<button class="btn btn-primary" onclick="openRuleForm()">${icon('plus', 15)} قاعدة جديدة</button>` : '')}
+      </div>
+      <h3 class="mt-3 mb-2">البوستات المتكررة</h3>
+      <div class="muted small mb-2">بوستات كتبتها بنفسك وتُنشر تلقائياً في مواعيدها — تُدار أيضاً من نافذة جدولة البوست في صفحة المحتوى.</div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(340px,1fr))">
+        ${scheds.map(s => {
+          const post = s.posts || {};
+          const names = (s.account_ids || []).map(a => accs.find(x => x.id === a)?.name || '—').join('، ');
+          const endTxt = s.max_occurrences ? ` · حتى ${s.max_occurrences} مرات` : (s.ends_at ? ` · حتى ${fmtDateTime(s.ends_at)}` : '');
+          return `
+          <div class="card hoverable">
+            <div class="between"><span class="badge ${s.active ? 'bg-green' : 'bg-gray'}">${s.active ? 'نشط' : 'موقوف'}</span>
+              <span class="tiny muted">${timeAgo(s.created_at)}</span></div>
+            <div class="pc-content" style="margin:6px 0">${esc((post.content || '').length > 120 ? post.content.slice(0, 120) + '…' : (post.content || '—'))}</div>
+            <div class="pc-meta">
+              <span>${icon('users', 12)} ${esc(names || 'بلا حسابات')}</span>
+              <span>${icon('clock', 12)} ${esc(String(s.schedule_time).slice(0, 5))} · ${(s.schedule_days || []).map(d => DAYS[d]).join('، ')}</span>
+            </div>
+            <div class="pc-meta">
+              <span>${icon('calendar', 12)} التشغيل التالي: ${s.next_run_at ? fmtDateTime(s.next_run_at) : '—'}</span>
+              <span>نُشر ${s.occurrences || 0} مرة${endTxt}</span>
+            </div>
+            <div class="pc-foot">
+              ${can('editor') ? `
+                <button class="btn btn-ghost btn-xs" onclick="runRecurringNow('${s.id}', this)">${icon('play', 12)} تشغيل الآن</button>
+                <button class="btn btn-ghost btn-xs" onclick="toggleRecurring('${s.id}', ${s.active})">${s.active ? 'إيقاف' : 'تفعيل'}</button>
+                <div class="grow"></div>
+                <button class="btn btn-danger btn-xs" onclick="cancelRecurring('${s.id}')">إلغاء</button>` : ''}
+            </div>
+          </div>`;
+        }).join('') || emptyState('sync', 'لا بوستات متكررة بعد', 'من صفحة المحتوى: جدولة بوست وفعّل «النشر المتكرر»', `<a class="btn btn-primary" href="content.html">إلى المحتوى</a>`)}
       </div>
       <div class="form-hint mt-2">${icon('info', 12)} التشغيل التلقائي يتم عبر الـWorker كل 5 دقائق. النشر الفعلي يتطلب حسابات Meta مربوطة برموز صالحة.</div>`;
   }
@@ -157,6 +187,39 @@
     onConfirm: async () => {
       try { await DB.ai.rules.remove(id); toast('تم حذف القاعدة', { type: 'ok' }); render(); }
       catch (e) { toast(e.message, { type: 'err' }); }
+    }
+  });
+
+  /* ---------- البوستات المتكررة اليدوية ---------- */
+  window.runRecurringNow = async (id, btn) => {
+    const s = scheds.find(x => x.id === id);
+    if (!s) return;
+    const done = btn ? btnBusy(btn, 'جارٍ الإنشاء…') : () => {};
+    try {
+      const targets = (s.account_ids || []).filter(a => accs.some(x => x.id === a));
+      if (!targets.length) { done(); return toast('لا حسابات صالحة لهذا الجدول', { type: 'warn' }); }
+      await DB.jobs.bulkCreate(targets.map(a => ({
+        post_id: s.post_id, campaign_id: null, account_id: a,
+        action: 'publish_post', payload: { recurring_schedule_id: id }, run_at: new Date().toISOString(),
+      })));
+      toast('أُنشئت مهام النشر الآن', { body: 'ينفذها الـWorker خلال دقائق — أو شغّله الآن من صفحة العمليات.', type: 'ok', duration: 5000 });
+    } catch (e) { toast(e.message, { type: 'err' }); }
+    done();
+  };
+  window.toggleRecurring = async (id, active) => {
+    try {
+      await DB.recurring.update(id, { active: !active });
+      toast(!active ? 'تم تفعيل الجدول' : 'تم إيقاف الجدول', { type: 'ok' }); render();
+    } catch (e) { toast(e.message, { type: 'err' }); }
+  };
+  window.cancelRecurring = (id) => confirmDialog({
+    message: 'إلغاء هذا الجدول المتكرر نهائيًا؟ ستُلغى مهام النشر المعلقة له.', confirmText: 'إلغاء الجدول',
+    onConfirm: async () => {
+      try {
+        await DB.jobs.cancelForSchedule(id);
+        await DB.recurring.remove(id);
+        toast('تم إلغاء الجدول', { type: 'ok' }); render();
+      } catch (e) { toast(e.message, { type: 'err' }); }
     }
   });
   render();

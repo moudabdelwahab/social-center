@@ -14,6 +14,10 @@
 // كما يمسح في كل تشغيل قواعد الأتمتة النشطة المستحقة
 // (next_run_at <= الآن) وينشئ لكل منها مهمة ai_generate_post،
 // ثم يحدّث next_run_at حسب جدولها.
+// ويمسح أيضاً جداول النشر المتكرر اليدوي
+// (recurring_post_schedules) وينشئ لكل جدول مستحق مهام
+// publish_post للبوست المرتبط (مهمة لكل حساب)، ثم يحدّث
+// occurrences و next_run_at، ويعطّل الجدول عند بلوغ النهاية.
 // ويسجّل كل محاولة في job_attempts، والفشل النهائي في errors،
 // ويعيد المحاولة حتى max_retries ثم failed. كما يجدّد رموز Meta
 // التي تنتهي خلال 7 أيام (long-lived ~60 يوماً).
@@ -22,6 +26,7 @@ import { adminClient, graphGet, graphPost, requireUser } from '../_shared/meta.t
 import { corsHeaders, json } from '../_shared/cors.ts';
 import { encryptToken } from '../_shared/crypto.ts';
 import { computeNextRun, generatePostText } from '../_shared/ai.ts';
+import { buildRecurringJobs, shouldEndSchedule } from '../_shared/recurring.ts';
 import { instagramToken, listConnections, pageToken, userToken } from '../_shared/connections.ts';
 
 const WORKER_SECRET = Deno.env.get('WORKER_SECRET') ?? '';
@@ -84,7 +89,9 @@ async function failJob(admin: ReturnType<typeof adminClient>, job: Job, message:
       error_message: message.slice(0, 500), completed_at: new Date().toISOString(),
     }).eq('id', job.id);
     await recordError(admin, job, category, message);
-    if (job.post_id) {
+    // مهمة متكررة (payload.recurring_schedule_id): فشل موعد واحد لا
+    // يحوّل البوست إلى failed — الجدول يستمر في مواعيده التالية.
+    if (job.post_id && !(job.payload as Record<string, unknown>)?.recurring_schedule_id) {
       await admin.from('posts').update({ status: 'failed' }).eq('id', job.post_id);
     }
   }
@@ -133,6 +140,13 @@ async function runPublish(admin: ReturnType<typeof adminClient>, job: Job) {
   const { data: post } = await admin.from('posts').select('*').eq('id', job.post_id).single();
   const { data: account } = await admin.from('social_accounts').select('*').eq('id', job.account_id).single();
   if (!post || !account) return await failJob(admin, job, 'post_or_account_missing', 'validation');
+  // مهمة من جدول متكرر: البوست يبقى 'scheduled' بعد النشر ليعمل
+  // في مواعيده التالية — لا يتحول إلى 'published'.
+  const keepScheduled = Boolean((job.payload as Record<string, unknown>)?.recurring_schedule_id);
+  const markPublished = () => admin.from('posts').update({
+    status: keepScheduled ? 'scheduled' : 'published',
+    published_at: new Date().toISOString(),
+  }).eq('id', post.id);
   const content = String(post.content ?? '');
   const imageUrl = (post.image_url as string | null) ?? null;
 
@@ -156,7 +170,7 @@ async function runPublish(admin: ReturnType<typeof adminClient>, job: Job) {
       const published = await graphPost('meta-worker', 'ig_publish', `/${account.external_id}/media_publish`, {
         creation_id: String(container.id), access_token: token,
       });
-      await admin.from('posts').update({ status: 'published', published_at: new Date().toISOString() }).eq('id', post.id);
+      await markPublished();
       return await succeedJob(admin, job, { payload: { ...job.payload, ig_media_id: published.id } });
     }
 
@@ -165,7 +179,7 @@ async function runPublish(admin: ReturnType<typeof adminClient>, job: Job) {
     const body: Record<string, string> = { message: content, access_token: token };
     if (imageUrl) body.link = imageUrl;
     const published = await graphPost('meta-worker', 'page_feed', `/${account.external_id}/feed`, body);
-    await admin.from('posts').update({ status: 'published', published_at: new Date().toISOString() }).eq('id', post.id);
+    await markPublished();
     return await succeedJob(admin, job, { payload: { ...job.payload, fb_post_id: published.id } });
   } catch (e) {
     const code = (e as { code?: number }).code;
@@ -288,6 +302,83 @@ async function runDueRules(admin: ReturnType<typeof adminClient>) {
   }
 }
 
+/** مسح جداول النشر المتكرر اليدوي المستحقة: لكل جدول نشط حلّ
+    موعده، أنشئ مهام publish_post (مهمة لكل حساب) للبوست
+    المرتبط، ثم حدّث occurrences و next_run_at، وعطّل الجدول
+    عند بلوغ النهاية (تاريخ أو عدد مرات). فشل جدول واحد لا
+    يوقف بقية الجداول — كل جدول في try مستقل. */
+async function runDueRecurringSchedules(admin: ReturnType<typeof adminClient>) {
+  const now = new Date();
+  const { data: schedules, error } = await admin.from('recurring_post_schedules')
+    .select('*').eq('active', true);
+  if (error || !schedules?.length) return;
+  for (const raw of schedules) {
+    const s = raw as unknown as {
+      id: string; workspace_id: string; post_id: string;
+      account_ids: unknown; schedule_time: string; schedule_days: unknown;
+      next_run_at: string | null; ends_at: string | null;
+      max_occurrences: number | null; occurrences: number;
+    };
+    try {
+      const due = !s.next_run_at || new Date(s.next_run_at).getTime() <= now.getTime();
+      if (!due) continue;
+      // بلغ النهاية قبل هذا الموعد — عطّل بلا مهام جديدة.
+      if (shouldEndSchedule(s, now)) {
+        await admin.from('recurring_post_schedules').update({ active: false }).eq('id', s.id);
+        continue;
+      }
+      // البوست ما زال موجوداً ومجدولاً؟ إن حُذف أو أُلغيت جدولته
+      // يدوياً، عطّل الجدول (لا معنى له بدونه).
+      const { data: post } = await admin.from('posts').select('id, campaign_id, status')
+        .eq('id', s.post_id).is('deleted_at', null).maybeSingle();
+      if (!post || post.status !== 'scheduled') {
+        await admin.from('recurring_post_schedules').update({ active: false }).eq('id', s.id);
+        continue;
+      }
+      // الحسابات الموجودة فعلاً في مساحة العمل فقط.
+      const wanted = Array.isArray(s.account_ids) ? (s.account_ids as unknown[]).map(String) : [];
+      let targets: string[] = [];
+      if (wanted.length) {
+        const { data: accs } = await admin.from('social_accounts').select('id')
+          .eq('workspace_id', s.workspace_id).in('id', wanted);
+        targets = (accs ?? []).map((a) => String((a as { id: unknown }).id));
+      }
+      if (!targets.length) {
+        // بلا حسابات صالحة: أجّل الموعد التالي دون احتساب مرة.
+        const next = computeNextRun(s.schedule_time, (s.schedule_days ?? []) as number[], now);
+        await admin.from('recurring_post_schedules').update({ next_run_at: next }).eq('id', s.id);
+        console.error('[meta-worker] recurring schedule has no accounts', s.id);
+        continue;
+      }
+      const jobs = buildRecurringJobs({
+        id: s.id, workspace_id: s.workspace_id, post_id: s.post_id,
+        campaign_id: (post as { campaign_id: string | null }).campaign_id,
+        account_ids: targets, schedule_time: s.schedule_time,
+        schedule_days: s.schedule_days, occurrences: s.occurrences, active: true,
+      }, now);
+      const { error: insErr } = await admin.from('jobs').insert(jobs);
+      if (insErr) {
+        console.error('[meta-worker] recurring jobs insert failed', s.id, insErr.message);
+        continue;
+      }
+      const occurrences = (s.occurrences ?? 0) + 1;
+      const ended = shouldEndSchedule({
+        ends_at: s.ends_at, max_occurrences: s.max_occurrences, occurrences,
+      }, now);
+      const next = ended
+        ? null
+        : computeNextRun(s.schedule_time, (s.schedule_days ?? []) as number[], now);
+      await admin.from('recurring_post_schedules').update({
+        occurrences, last_run_at: now.toISOString(), next_run_at: next, active: !ended,
+      }).eq('id', s.id);
+      // أظهر الموعد التالي على بطاقة البوست في صفحة المحتوى.
+      if (next) await admin.from('posts').update({ scheduled_at: next }).eq('id', s.post_id);
+    } catch (e) {
+      console.error('[meta-worker] recurring schedule failed', s.id, (e as Error).message);
+    }
+  }
+}
+
 /** توليد منشور من قاعدة أتمتة: نص عبر مزود LLM، ثم حفظه مسودة،
     أو جدولته وإنشاء مهام publish_post عند وضع auto_publish. */
 async function runAiGenerate(admin: ReturnType<typeof adminClient>, job: Job) {
@@ -367,6 +458,12 @@ Deno.serve(async (req: Request) => {
     await runDueRules(admin);
   } catch (e) {
     console.error('[meta-worker] rule sweep failed', (e as Error).message);
+  }
+  // ومسح جداول النشر المتكرر اليدوي المستحقة (نفس الضمان).
+  try {
+    await runDueRecurringSchedules(admin);
+  } catch (e) {
+    console.error('[meta-worker] recurring sweep failed', (e as Error).message);
   }
   // المهام الفاشلة تدخل حالة retrying مع run_at مستقبلي (انظر failJob)،
   // فيجب التقاطها هنا أيضاً بعد حلول وقت إعادة المحاولة — وإلا علقت للأبد.
