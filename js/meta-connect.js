@@ -40,6 +40,11 @@
     };
     const m = msgs[meta];
     if (m) setTimeout(() => toast(m.t, { body: m.b, type: m.k, duration: 7000 }), 400);
+    // صلاحيات رفضها المستخدم أثناء التفويض — تُعرض صراحةً.
+    const denied = qp.get('denied_scopes');
+    if (meta === 'connected' && denied) {
+      setTimeout(() => toast('صلاحيات مرفوضة: ' + denied, { body: 'بعض الميزات (مثل الرسائل أو إدارة التعليقات) لن تعمل حتى تمنح هذه الصلاحيات — أعد الربط وامنحها.', type: 'warn', duration: 9000 }), 1200);
+    }
     history.replaceState(null, '', location.pathname); // تنظيف الـquery بعد القراءة
   }
 
