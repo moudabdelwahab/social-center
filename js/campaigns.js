@@ -34,7 +34,7 @@
                 <span>العمليات <b class="num">${c.jobsTotal}</b></span>
                 <span>ناجحة <b class="text-green num">${c.jobsOk}</b></span>
                 <span>فاشلة <b class="text-red num">${c.jobsFail}</b></span></div>
-              ${c.jobsTotal ? progressRow(pct, 'تقدم التنفيذ') : `<div class="tiny muted">لم تبدأ العمليات بعد — مزوّد النشر غير متصل</div>`}
+              ${c.jobsTotal ? progressRow(pct, 'تقدم التنفيذ') : `<div class="tiny muted">لم تبدأ العمليات بعد — بانتظار الـWorker (meta-worker)</div>`}
               <div class="cc-foot">
                 <div class="flex" style="gap:6px">
                   ${can('manager') && ['draft', 'scheduled', 'paused'].includes(c.status) ? `<button class="btn btn-primary btn-sm" onclick="launchCampaign('${c.id}')">${icon('play', 13)} إطلاق</button>` : ''}
@@ -60,7 +60,7 @@
           ['publish_post', 'sync_account', 'refresh_metrics'].map(action => ({ campaign_id: id, account_id: accId, action }))));
         await DB.notifications.create({ type: 'campaign_started', title: `بدأت حملة «${c.name}»`, body: `أُنشئت ${c.accountIds.length * 3} مهمة في قائمة الانتظار` });
         DB.audit('campaign_launched', 'campaign', id);
-        toast('أُطلقت الحملة', { body: 'المهام في قائمة الانتظار — مزوّد النشر (Meta) غير متصل بعد', type: 'ok' });
+        toast('أُطلقت الحملة', { body: 'المهام في قائمة الانتظار — ينفذها الـWorker (meta-worker) عند نشره على Supabase؛ تابعها من صفحة العمليات.', type: 'ok', duration: 6000 });
         render();
       } catch (e) { toast(e.message, { type: 'err' }); }
     };
@@ -202,7 +202,7 @@
           <div class="kpi"><div class="kv num text-red">${fail}</div><div class="kl">فاشلة</div></div>
         </div>
         ${jobs.length ? `<div class="mt-2">${progressRow(pct, `التقدم — ${ok + fail} / ${jobs.length} مهمة`)}</div>
-          <div class="form-hint mt-1">${icon('info', 12)} المهام المعلّقة ستُنفَّذ تلقائيًا عند اتصال مزوّد النشر (Meta).</div>` : ''}
+          <div class="form-hint mt-1">${icon('info', 12)} المهام المعلّقة ينفذها الـWorker (meta-worker) عند نشره — كل 5 دقائق عبر pg_cron أو تشغيلاً يدوياً من صفحة العمليات.</div>` : ''}
         </div>
         <div class="grid" style="grid-template-columns:340px 1fr;align-items:start" id="cd-cols">
           <div class="flex-col">
@@ -236,7 +236,7 @@
         await DB.jobs.bulkCreate(c2.accountIds.flatMap(accId => ['publish_post','sync_account','refresh_metrics'].map(action => ({ campaign_id: cid, account_id: accId, action }))));
         await DB.notifications.create({ type: 'campaign_started', title: `بدأت حملة «${c2.name}»`, body: `أُنشئت ${c2.accountIds.length * 3} مهمة في قائمة الانتظار` });
         DB.audit('campaign_launched', 'campaign', cid);
-        toast('أُطلقت الحملة', { body: 'المهام في قائمة الانتظار — مزوّد النشر (Meta) غير متصل بعد', type: 'ok' });
+        toast('أُطلقت الحملة', { body: 'المهام في قائمة الانتظار — ينفذها الـWorker (meta-worker) عند نشره على Supabase؛ تابعها من صفحة العمليات.', type: 'ok', duration: 6000 });
         render();
       } catch (e) { toast(e.message, { type: 'err' }); }
     };
