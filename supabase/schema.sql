@@ -325,3 +325,51 @@ ALTER PUBLICATION supabase_realtime ADD TABLE jobs;
 ALTER PUBLICATION supabase_realtime ADD TABLE notifications;
 ALTER PUBLICATION supabase_realtime ADD TABLE campaigns;
 ALTER PUBLICATION supabase_realtime ADD TABLE inbox_messages;
+
+-- ---------- النشر بالذكاء الاصطناعي (migration 20261128150000) ----------
+-- مزودو LLM عامون (أي Gateway متوافق مع OpenAI) + قواعد أتمتة
+-- النشر الدورية. المفتاح مشفر AES-GCM، والتشفير يتم على الخادم.
+CREATE TABLE IF NOT EXISTS ai_providers (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  base_url text NOT NULL CHECK (base_url ~ '^https?://'),
+  model text NOT NULL,
+  api_key_enc text NOT NULL DEFAULT '',
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ai_providers_user
+  ON ai_providers (user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS automation_rules (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  provider_id uuid REFERENCES ai_providers(id) ON DELETE SET NULL,
+  name text NOT NULL,
+  prompt_template text NOT NULL,
+  tone text NOT NULL DEFAULT 'ودودة',
+  platform text NOT NULL DEFAULT 'meta'
+    CHECK (platform IN ('meta', 'instagram')),
+  account_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+  schedule_time time NOT NULL,
+  schedule_days int[] NOT NULL DEFAULT '{0,1,2,3,4,5,6}'::int[],
+  mode text NOT NULL DEFAULT 'draft'
+    CHECK (mode IN ('draft', 'auto_publish')),
+  active boolean NOT NULL DEFAULT true,
+  last_run_at timestamptz,
+  next_run_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_rules_user
+  ON automation_rules (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_rules_due
+  ON automation_rules (active, next_run_at) WHERE active;
+ALTER TABLE ai_providers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE automation_rules ENABLE ROW LEVEL SECURITY;
+CREATE POLICY p_aip_all ON ai_providers FOR ALL
+  USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
+CREATE POLICY p_ar_all ON automation_rules FOR ALL
+  USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());

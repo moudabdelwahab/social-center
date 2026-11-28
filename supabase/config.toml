@@ -25,6 +25,9 @@ verify_jwt = true
 [functions.meta-sync]
 verify_jwt = true
 
+[functions.meta-ai-generate]
+verify_jwt = true
+
 [functions.meta-worker]
 verify_jwt = false
 # الـWorker يحميه WORKER_SECRET عبر ترويسة x-worker-secret (أو JWT

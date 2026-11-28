@@ -8,12 +8,19 @@
 //   publish_post    → فيسبوك /{page}/feed أو إنستغرام Media Containers
 //   sync_account    → متابعون/حالة عبر Graph API
 //   refresh_metrics → /insights ثم analytics_daily
+//   ai_generate_post → توليد منشور عبر مزود LLM (جدول ai_providers)
+//                      ثم حفظه مسودة أو جدولته ونشره تلقائياً
+//                      حسب قاعدة الأتمتة (automation_rules).
+// كما يمسح في كل تشغيل قواعد الأتمتة النشطة المستحقة
+// (next_run_at <= الآن) وينشئ لكل منها مهمة ai_generate_post،
+// ثم يحدّث next_run_at حسب جدولها.
 // ويسجّل كل محاولة في job_attempts، والفشل النهائي في errors،
 // ويعيد المحاولة حتى max_retries ثم failed. كما يجدّد رموز Meta
 // التي تنتهي خلال 7 أيام (long-lived ~60 يوماً).
 // ============================================================
 import { adminClient, graphGet, graphPost, requireUser } from '../_shared/meta.ts';
 import { encryptToken } from '../_shared/crypto.ts';
+import { computeNextRun, generatePostText } from '../_shared/ai.ts';
 import { instagramToken, listConnections, pageToken, userToken } from '../_shared/connections.ts';
 
 const WORKER_SECRET = Deno.env.get('WORKER_SECRET') ?? '';
@@ -255,6 +262,94 @@ async function runMetrics(admin: ReturnType<typeof adminClient>, job: Job) {
   }
 }
 
+/** مسح قواعد أتمتة النشر المستحقة: لكل قاعدة نشطة حلّ وقتها
+    (أو بلا next_run_at) أنشئ مهمة ai_generate_post فورية، ثم
+    حدّث next_run_at حسب جدولها. القواعد قليلة عادةً، فالفلترة
+    الزمنية تتم هنا لا في الاستعلام. */
+async function runDueRules(admin: ReturnType<typeof adminClient>) {
+  const now = new Date();
+  const { data: rules, error } = await admin.from('automation_rules')
+    .select('*').eq('active', true);
+  if (error || !rules?.length) return;
+  for (const rule of rules) {
+    const due = !rule.next_run_at || new Date(rule.next_run_at as string).getTime() <= now.getTime();
+    if (!due) continue;
+    const { error: insErr } = await admin.from('jobs').insert({
+      workspace_id: rule.workspace_id, campaign_id: null, account_id: null, post_id: null,
+      action: 'ai_generate_post', status: 'pending',
+      payload: { rule_id: rule.id }, run_at: now.toISOString(),
+    });
+    if (insErr) {
+      console.error('[meta-worker] rule job insert failed', String(rule.id), insErr.message);
+      continue;
+    }
+    const next = computeNextRun(String(rule.schedule_time), (rule.schedule_days ?? []) as number[], now);
+    await admin.from('automation_rules').update({
+      last_run_at: now.toISOString(), next_run_at: next,
+    }).eq('id', rule.id);
+  }
+}
+
+/** توليد منشور من قاعدة أتمتة: نص عبر مزود LLM، ثم حفظه مسودة،
+    أو جدولته وإنشاء مهام publish_post عند وضع auto_publish. */
+async function runAiGenerate(admin: ReturnType<typeof adminClient>, job: Job) {
+  const ruleId = String((job.payload as Record<string, unknown>)?.rule_id ?? '');
+  if (!ruleId) return await failJob(admin, job, 'rule_id_missing', 'validation');
+  const { data: rule } = await admin.from('automation_rules').select('*').eq('id', ruleId).single();
+  if (!rule) return await failJob(admin, job, 'rule_not_found', 'validation');
+  // أُوقفت القاعدة بعد إنشاء المهمة — لا عمل، وتُغلق المهمة بنجاح
+  // بدل إعادة المحاولة إلى ما لا نهاية.
+  if (!rule.active) {
+    return await succeedJob(admin, job, { payload: { ...job.payload, skipped: 'rule_inactive' } });
+  }
+  try {
+    const out = await generatePostText(admin, String(rule.user_id), {
+      topic: String(rule.prompt_template),
+      tone: String(rule.tone ?? ''),
+      platform: String(rule.platform ?? 'meta'),
+      language: 'ar',
+      providerId: rule.provider_id ? String(rule.provider_id) : null,
+    });
+    const isAuto = rule.mode === 'auto_publish';
+    const accountIds = Array.isArray(rule.account_ids)
+      ? (rule.account_ids as unknown[]).map(String)
+      : [];
+    // الحسابات الموجودة فعلاً في مساحة العمل فقط.
+    let targets: string[] = [];
+    if (accountIds.length) {
+      const { data: accs } = await admin.from('social_accounts').select('id')
+        .eq('workspace_id', rule.workspace_id).in('id', accountIds);
+      targets = (accs ?? []).map((a) => String((a as { id: unknown }).id));
+    }
+    if (isAuto && !targets.length) {
+      return await failJob(admin, job, 'no_accounts_for_auto_publish', 'validation');
+    }
+    const { data: post, error: postErr } = await admin.from('posts').insert({
+      workspace_id: rule.workspace_id, campaign_id: null, content: out.text,
+      status: isAuto ? 'scheduled' : 'draft',
+      scheduled_at: isAuto ? new Date().toISOString() : null,
+      created_by: rule.user_id,
+    }).select().single();
+    if (postErr || !post) return await failJob(admin, job, 'post_create_failed', 'internal');
+    if (targets.length) {
+      await admin.from('post_accounts').insert(
+        targets.map((a) => ({ post_id: post.id, account_id: a })),
+      );
+    }
+    if (isAuto) {
+      await admin.from('jobs').insert(targets.map((a) => ({
+        workspace_id: rule.workspace_id, campaign_id: null, account_id: a, post_id: post.id,
+        action: 'publish_post', status: 'pending', payload: {}, run_at: new Date().toISOString(),
+      })));
+    }
+    return await succeedJob(admin, job, {
+      payload: { ...job.payload, post_id: post.id, provider: out.provider, model: out.model },
+    });
+  } catch (e) {
+    return await failJob(admin, job, (e as Error).message.slice(0, 300));
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
   // المصادقة: سرّ الـWorker، أو JWT مستخدم (تشغيل يدوي).
@@ -263,6 +358,14 @@ Deno.serve(async (req: Request) => {
   if (!user) return json({ error: 'unauthorized' }, 401);
 
   const admin = adminClient();
+  // مسح قواعد الأتمتة المستحقة أولاً — فالمهام الجديدة التي ينشئها
+  // تُستهلك في هذا التشغيل نفسه إن اتسع لها الحد. أي فشل هنا لا
+  // يوقف استهلاك المهام المعلقة.
+  try {
+    await runDueRules(admin);
+  } catch (e) {
+    console.error('[meta-worker] rule sweep failed', (e as Error).message);
+  }
   // المهام الفاشلة تدخل حالة retrying مع run_at مستقبلي (انظر failJob)،
   // فيجب التقاطها هنا أيضاً بعد حلول وقت إعادة المحاولة — وإلا علقت للأبد.
   const { data: jobs, error } = await admin.from('jobs')
@@ -279,6 +382,7 @@ Deno.serve(async (req: Request) => {
     if (job.action === 'publish_post') r = await runPublish(admin, job);
     else if (job.action === 'sync_account') r = await runSync(admin, job);
     else if (job.action === 'refresh_metrics') r = await runMetrics(admin, job);
+    else if (job.action === 'ai_generate_post') r = await runAiGenerate(admin, job);
     else r = await failJob(admin, job, `unknown_action:${job.action}`, 'validation');
     results.push({ job: job.id, action: job.action, ok: r.ok, error: r.error });
   }

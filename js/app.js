@@ -32,6 +32,7 @@
     { type: 'link', id: 'campaigns', href: 'campaigns.html?status=completed', ic: 'check-circle', t: 'مكتملة', sub: true },
     { type: 'link', id: 'content', href: 'content.html', ic: 'file', t: 'المحتوى' },
     { type: 'link', id: 'operations', href: 'operations.html', ic: 'activity', t: 'العمليات' },
+    { type: 'link', id: 'automations', href: 'automations.html', ic: 'zap', t: 'الأتمتة الذكية' },
     { type: 'link', id: 'analytics', href: 'analytics.html', ic: 'chart', t: 'التحليلات' },
     { type: 'link', id: 'notifications', href: 'notifications.html', ic: 'bell', t: 'الإشعارات', badgeN: unread },
     { type: 'link', id: 'inbox', href: 'inbox.html', ic: 'inbox', t: 'البريد الوارد' },

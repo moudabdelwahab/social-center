@@ -5,14 +5,14 @@
   const root = document.getElementById('settings-root');
   if (!root) return;
   let panel = location.hash.replace('#', '') || 'profile';
-  let team = [], plan = null, accs = [], camps = [];
-  try { [team, plan, accs, camps] = await Promise.all([DB.settings.team(), DB.settings.plan().catch(() => null), DB.accounts.list(), DB.campaigns.list()]); } catch (e) { toast(e.message, { type: 'err' }); }
+  let team = [], plan = null, accs = [], camps = [], aiProviders = [];
+  try { [team, plan, accs, camps, aiProviders] = await Promise.all([DB.settings.team(), DB.settings.plan().catch(() => null), DB.accounts.list(), DB.campaigns.list(), DB.ai.providers.list().catch(() => [])]); } catch (e) { toast(e.message, { type: 'err' }); }
 
   const NAV = [
     ['profile', 'الحساب الشخصي', 'users'], ['workspace', 'مساحة العمل', 'building'],
     ['team', 'الفريق', 'users'], ['roles', 'الأدوار والصلاحيات', 'shield'],
     ['notifications', 'الإشعارات', 'bell'], ['security', 'الأمان', 'key'],
-    ['platforms', 'المنصات المتصلة', 'layers'], ['billing', 'الفوترة والخطة', 'card']
+    ['platforms', 'المنصات المتصلة', 'layers'], ['ai', 'الذكاء الاصطناعي', 'zap'], ['billing', 'الفوترة والخطة', 'card']
   ];
   const prefs = S.profile?.preferences || {};
   const toggleRow = (title, sub, key) => `
@@ -82,6 +82,17 @@
           </div>`;
         }).join('')}
         <div class="form-hint mt-1">${icon('info', 12)} ربط Meta الفعلي يتطلب إعداد OAuth (App ID + Secret) عبر Edge Functions — طبقة Providers جاهزة للاستقبال.</div></div>`,
+      ai: `<div class="card"><div class="between mb-2"><div class="card-title">${icon('zap', 17)} مزود الذكاء الاصطناعي</div>
+        <button class="btn btn-primary btn-sm" onclick="openProviderForm()">${icon('plus', 14)} إضافة مزود</button></div>
+        <div class="form-hint mb-2">${icon('info', 12)} أي Gateway متوافق مع OpenAI — Vercel AI Gateway، Cloudflare، OpenRouter، LiteLLM، أو خادم خاص (مثل Hermes). الرابط يجب أن يكون متاحاً من الإنترنت؛ رابط محلي مثل <span class="mono" dir="ltr">http://127.0.0.1:8642</span> لن يعمل من Edge Functions — استخدم رابطاً عاماً أو نفقاً. المفتاح يُشفَّر على الخادم ولا يُعرض أبداً.</div>
+        <div class="mini-list">${aiProviders.map(p => `
+          <div class="mini-row"><div class="grow"><div class="lr-title">${esc(p.name)} ${p.is_active ? '<span class="badge bg-green">نشط</span>' : '<span class="badge bg-gray">موقوف</span>'}</div>
+            <div class="lr-sub mono" dir="ltr">${esc(p.base_url)} · ${esc(p.model)}</div></div>
+            <button class="btn btn-ghost btn-xs" onclick="testProvider('${p.id}', this)">${icon('play', 12)} اختبار</button>
+            <button class="btn btn-ghost btn-xs" onclick="toggleProvider('${p.id}', ${p.is_active})">${p.is_active ? 'إيقاف' : 'تفعيل'}</button>
+            <button class="btn btn-ghost btn-xs" onclick="openProviderForm('${p.id}')">${icon('edit', 12)} تعديل</button>
+            <button class="btn btn-danger btn-xs" onclick="deleteProvider('${p.id}')">حذف</button></div>`).join('') || '<div class="muted small" style="padding:8px">لا مزودين بعد — أضف أول مزود لتفعيل التوليد والأتمتة.</div>'}
+        </div></div>`,
       billing: `<div class="card"><div class="card-title mb-2">${icon('card', 17)} خطتك: ${esc(plan?.name || S.workspace.plan_code)}</div>
         <div class="kv-grid" style="grid-template-columns:1fr 1fr">
           <div class="kv"><span class="k">الحسابات</span><span class="v num">${accs.length} / ${plan?.max_accounts ?? '—'}</span></div>
@@ -157,6 +168,77 @@
     try { await DB.settings.saveProfile({ preferences: np }); S.profile.preferences = np; toast('حُفظت التفضيلات', { type: 'ok', duration: 1500 }); }
     catch (e) { toast(e.message, { type: 'err' }); }
   };
+  /* مزودو الذكاء الاصطناعي — الحفظ عبر meta-ai-generate لأن
+     التشفير يتم على الخادم (المتصفح لا يملك مفتاح التشفير). */
+  window.openProviderForm = (id) => {
+    const p = id ? aiProviders.find(x => x.id === id) : null;
+    const m = openModal({
+      title: p ? 'تعديل المزود' : 'إضافة مزود ذكاء اصطناعي', size: 'md',
+      body: `
+        <div class="field"><label>الاسم <span class="req">*</span></label>
+          <input class="input" id="pv-name" placeholder="مثال: Vercel AI Gateway" value="${esc(p?.name || '')}"></div>
+        <div class="field"><label>الرابط الأساسي (base_url) <span class="req">*</span></label>
+          <input class="input mono" id="pv-url" dir="ltr" placeholder="https://ai-gateway.vercel.sh/v1" value="${esc(p?.base_url || '')}">
+          <div class="form-hint">بلا مسار <span class="mono" dir="ltr">/chat/completions</span> — يُضاف تلقائياً. يجب أن يكون رابطاً عاماً، لا localhost.</div></div>
+        <div class="form-row">
+          <div class="field"><label>الموديل <span class="req">*</span></label>
+            <input class="input mono" id="pv-model" dir="ltr" placeholder="gpt-5-mini" value="${esc(p?.model || '')}"></div>
+          <div class="field"><label>مفتاح الـ API ${p ? '(اتركه فارغاً للإبقاء على الحالي)' : '<span class="req">*</span>'}</label>
+            <input class="input mono" id="pv-key" type="password" dir="ltr" placeholder="sk-…" autocomplete="off"></div>
+        </div>`,
+      actions: `<button class="btn btn-primary" id="pv-save">حفظ المزود</button><button class="btn btn-ghost" id="pv-cancel">إلغاء</button>`
+    });
+    m.el.querySelector('#pv-cancel').onclick = m.close;
+    m.el.querySelector('#pv-save').onclick = async () => {
+      const name = m.el.querySelector('#pv-name').value.trim();
+      const baseUrl = m.el.querySelector('#pv-url').value.trim();
+      const model = m.el.querySelector('#pv-model').value.trim();
+      const apiKey = m.el.querySelector('#pv-key').value.trim();
+      if (!name || !baseUrl || !model) return toast('الاسم والرابط والموديل مطلوبة', { type: 'warn' });
+      if (!/^https?:\/\//i.test(baseUrl)) return toast('رابط المزود يجب أن يبدأ بـ http(s)://', { type: 'warn' });
+      if (!p && !apiKey) return toast('مفتاح الـ API مطلوب', { type: 'warn' });
+      const done = btnBusy(m.el.querySelector('#pv-save'));
+      try {
+        await DB.ai.providers.save({ provider_id: p?.id, name, base_url: baseUrl, model, api_key: apiKey });
+        aiProviders = await DB.ai.providers.list().catch(() => aiProviders);
+        m.close(); toast('تم حفظ المزود', { type: 'ok' }); render();
+      } catch (e) { toast(e.message, { type: 'err' }); }
+      done();
+    };
+  };
+  window.testProvider = async (id, btn) => {
+    const done = btn ? btnBusy(btn, 'جارٍ الاختبار…') : () => {};
+    try {
+      const r = await DB.ai.generate({ provider_id: id, topic: 'منشور تجريبي قصير عن منتج جديد', tone: 'ودودة', platform: 'meta' });
+      openModal({
+        title: 'نتيجة اختبار الاتصال', sub: 'نص مولّد من المزود — لم يُحفظ', size: 'sm',
+        body: `<div class="post-preview"><div class="pp-body">${esc(r.text)}</div>
+          <div class="tiny muted">المزود: ${esc(r.provider || '')} · الموديل: <span class="mono" dir="ltr">${esc(r.model || '')}</span>${r.hashtags?.length ? `<br>الهاشتاغات: ${esc(r.hashtags.join(' '))}` : ''}</div></div>`,
+        actions: `<button class="btn btn-primary" id="tp-ok">تم</button>`
+      }).el.querySelector('#tp-ok').onclick = function () { this.closest('.modal-back')?.remove(); document.body.style.overflow = ''; };
+    } catch (e) {
+      const hint = e.code === 'no_active_ai_provider' ? ' — فعّل المزود أولاً' : '';
+      toast('فشل الاختبار: ' + (e.data?.message || e.message) + hint, { type: 'err', duration: 6000 });
+    }
+    done();
+  };
+  window.toggleProvider = async (id, active) => {
+    try {
+      await DB.ai.providers.update(id, { is_active: !active });
+      aiProviders = await DB.ai.providers.list().catch(() => aiProviders);
+      toast(!active ? 'تم تفعيل المزود' : 'تم إيقاف المزود', { type: 'ok' }); render();
+    } catch (e) { toast(e.message, { type: 'err' }); }
+  };
+  window.deleteProvider = (id) => confirmDialog({
+    message: 'حذف هذا المزود؟ القواعد المرتبطة به ستبقى بلا مزود حتى تختار غيره.', confirmText: 'حذف',
+    onConfirm: async () => {
+      try {
+        await DB.ai.providers.remove(id);
+        aiProviders = await DB.ai.providers.list().catch(() => aiProviders);
+        toast('تم حذف المزود', { type: 'ok' }); render();
+      } catch (e) { toast(e.message, { type: 'err' }); }
+    }
+  });
   window.sendReset = async (btn) => {
     const done = btnBusy(btn, 'جارٍ الإرسال…');
     try { await Auth.sendReset(S.user.email); toast('أُرسل رابط تغيير كلمة المرور إلى بريدك', { type: 'ok' }); }

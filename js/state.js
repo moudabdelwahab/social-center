@@ -54,7 +54,7 @@ const JOB_STATUS = {
   pending: { t: 'قيد الانتظار', c: 'gray' }, processing: { t: 'قيد التنفيذ', c: 'cyan' }, success: { t: 'نجاح', c: 'green' },
   failed: { t: 'فشل', c: 'red' }, retrying: { t: 'إعادة محاولة', c: 'amber' }, cancelled: { t: 'ملغاة', c: 'gray' }
 };
-const JOB_ACTIONS = { publish_post: 'نشر محتوى', sync_account: 'مزامنة حساب', refresh_metrics: 'جمع إحصائيات' };
+const JOB_ACTIONS = { publish_post: 'نشر محتوى', sync_account: 'مزامنة حساب', refresh_metrics: 'جمع إحصائيات', ai_generate_post: 'توليد محتوى بالذكاء الاصطناعي' };
 const POST_STATUS = { draft: { t: 'مسودة', c: 'gray' }, scheduled: { t: 'مجدول', c: 'blue' }, published: { t: 'منشور', c: 'green' }, failed: { t: 'فشل', c: 'red' } };
 const ERR_CATS = {
   authentication: { t: 'مصادقة', c: 'red' }, permission: { t: 'صلاحيات', c: 'red' }, rate_limit: { t: 'حد الطلبات', c: 'amber' },
