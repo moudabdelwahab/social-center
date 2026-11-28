@@ -52,6 +52,29 @@ const DB = {
     runWorker: () => DB.invoke('meta-worker', {}),
   },
 
+  /* ---------- الذكاء الاصطناعي: المزودون + القواعد ---------- */
+  ai: {
+    providers: {
+      /* القائمة بلا api_key_enc عمداً — المفتاح المشفر لا يغادر الخادم. */
+      list: () => q(sb.from('ai_providers').select('id,name,base_url,model,is_active,created_at').eq('user_id', S.user.id).order('created_at', { ascending: false }), 'ai.providers'),
+      /* الحفظ عبر meta-ai-generate (op: save_provider) لأن التشفير
+         يتم على الخادم بمفتاح لا يملكه المتصفح. */
+      save: (d) => DB.invoke('meta-ai-generate', { op: 'save_provider', ...d }),
+      update: (id, patch) => q(sb.from('ai_providers').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id), 'ai.provider.update'),
+      remove: (id) => q(sb.from('ai_providers').delete().eq('id', id), 'ai.provider.remove'),
+    },
+    rules: {
+      list: () => q(sb.from('automation_rules').select('*, ai_providers(name,model)').eq('user_id', S.user.id).order('created_at', { ascending: false }), 'ai.rules'),
+      create: (d) => q(sb.from('automation_rules').insert({ user_id: S.user.id, workspace_id: S.workspace.id, ...d }).select().single(), 'ai.rule.create'),
+      update: (id, patch) => q(sb.from('automation_rules').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id), 'ai.rule.update'),
+      remove: (id) => q(sb.from('automation_rules').delete().eq('id', id), 'ai.rule.remove'),
+    },
+    /** توليد نص بوست عبر meta-ai-generate. */
+    generate: (input) => DB.invoke('meta-ai-generate', input),
+    /** تشغيل قاعدة الآن: مهمة ai_generate_post فورية (ينفذها الـWorker). */
+    runRuleNow: (ruleId) => DB.jobs.create({ action: 'ai_generate_post', payload: { rule_id: ruleId }, run_at: new Date().toISOString() }),
+  },
+
   /* ---------- حدود الخطة (كانت تُعرض فقط بلا إنفاذ) ---------- */
   async checkPlanLimit(kind) {
     const plan = await this.settings.plan().catch(() => null);

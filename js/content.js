@@ -62,6 +62,17 @@
         <div class="field"><label>نص المحتوى <span class="req">*</span></label>
           <textarea class="textarea" id="pe-content" rows="5">${esc(p?.content || '')}</textarea>
           <div class="form-hint"><span id="pe-count" class="num">${(p?.content || '').length}</span> / 2200 حرف</div></div>
+        <div class="field" style="border:1px dashed #c9c9d6;border-radius:10px;padding:10px">
+          <label>${icon('zap', 13)} توليد بالذكاء الاصطناعي</label>
+          <div class="form-row">
+            <div class="field"><input class="input" id="pe-ai-topic" placeholder="موضوع المنشور…"></div>
+            <div class="field"><select class="select" id="pe-ai-tone">
+              <option value="ودودة">ودودة</option><option value="رسمية">رسمية</option>
+              <option value="تسويقية">تسويقية</option><option value="مرحة">مرحة</option></select></div>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="pe-ai-go">${icon('zap', 13)} توليد النص</button>
+          <span class="form-hint">يتطلب مزوداً مضبوطاً من الإعدادات — يُملأ النص هنا للمراجعة قبل الحفظ.</span>
+        </div>
         <div class="form-row">
           <div class="field"><label>رابط صورة / فيديو (اختياري)</label>
             <input class="input mono" id="pe-media" type="url" dir="ltr" placeholder="https://…" value="${esc(p?.image_url || '')}">
@@ -76,6 +87,22 @@
     });
     const ta = m.el.querySelector('#pe-content');
     ta.addEventListener('input', () => m.el.querySelector('#pe-count').textContent = ta.value.length);
+    m.el.querySelector('#pe-ai-go').onclick = async () => {
+      const topic = m.el.querySelector('#pe-ai-topic').value.trim();
+      if (!topic) return toast('اكتب موضوع المنشور أولاً', { type: 'warn' });
+      const btn = m.el.querySelector('#pe-ai-go');
+      const done = btnBusy(btn, 'جارٍ التوليد…');
+      try {
+        const r = await DB.ai.generate({ topic, tone: m.el.querySelector('#pe-ai-tone').value, platform: 'meta' });
+        ta.value = r.text;
+        m.el.querySelector('#pe-count').textContent = ta.value.length;
+        toast('تم توليد النص — راجعه قبل الحفظ', { type: 'ok' });
+      } catch (e) {
+        const hint = e.code === 'no_active_ai_provider' ? ' — أضف مزوداً من الإعدادات أولاً' : '';
+        toast('تعذّر التوليد: ' + (e.data?.message || e.message) + hint, { type: 'err', duration: 6000 });
+      }
+      done();
+    };
     m.el.querySelector('#pe-cancel').onclick = m.close;
     m.el.querySelector('#pe-save').onclick = async () => {
       const content = ta.value.trim();

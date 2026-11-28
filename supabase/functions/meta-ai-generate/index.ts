@@ -1,0 +1,129 @@
+// ============================================================
+// Supabase Edge Function: meta-ai-generate  (verify_jwt = true)
+// توليد نصوص بوستات عبر مزود LLM العام للمستخدم (أي Gateway
+// متوافق مع OpenAI)، + حفظ المزودين.
+//
+// عمليتان (حقل op):
+//   - generate (افتراضي): {topic, tone?, platform?, language?,
+//     provider_id?} → {text, hashtags, provider, model}.
+//     بلا مزود نشط → 400 صريحة، فشل المزود → 502 مع رسالته.
+//   - save_provider: {name, base_url, model, api_key,
+//     provider_id?} — يشفّر المفتاح هنا على الخادم (مفتاح
+//     التشفير META_TOKEN_ENCRYPTION_KEY لا يغادر Edge Functions،
+//     فالمتصفح لا يستطيع التشفير بنفسه)، ثم يحفظ الصف. لا يعيد
+//     المفتاح أبداً — لا مشفراً ولا غيره.
+// ============================================================
+import { adminClient, requireUser } from '../_shared/meta.ts';
+import { encryptToken } from '../_shared/crypto.ts';
+import { AiProviderError, generatePostText } from '../_shared/ai.ts';
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+type SaveProviderBody = {
+  provider_id?: unknown;
+  name?: unknown;
+  base_url?: unknown;
+  model?: unknown;
+  api_key?: unknown;
+};
+
+async function saveProvider(
+  admin: ReturnType<typeof adminClient>,
+  userId: string,
+  body: SaveProviderBody,
+) {
+  const name = String(body.name ?? '').trim();
+  const baseUrl = String(body.base_url ?? '').trim();
+  const model = String(body.model ?? '').trim();
+  const apiKey = String(body.api_key ?? '').trim();
+  const providerId = body.provider_id ? String(body.provider_id) : '';
+  if (!name || !baseUrl || !model) {
+    return json({ error: 'provider_fields_required', message: 'الاسم والرابط والموديل مطلوبة' }, 400);
+  }
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    return json({ error: 'provider_url_invalid', message: 'رابط المزود يجب أن يبدأ بـ http(s)://' }, 400);
+  }
+  if (!providerId && !apiKey) {
+    return json({ error: 'provider_key_required', message: 'مفتاح الـ API مطلوب عند إضافة مزود جديد' }, 400);
+  }
+  const patch: Record<string, unknown> = {
+    name, base_url: baseUrl.replace(/\/+$/, ''), model,
+    updated_at: new Date().toISOString(),
+  };
+  if (apiKey) patch.api_key_enc = await encryptToken(apiKey);
+  let row: Record<string, unknown> | null = null;
+  if (providerId) {
+    const { data, error } = await admin.from('ai_providers').update(patch)
+      .eq('id', providerId).eq('user_id', userId)
+      .select('id,name,base_url,model,is_active,created_at').single();
+    if (error || !data) return json({ error: 'provider_not_found' }, 404);
+    row = data;
+  } else {
+    const { data, error } = await admin.from('ai_providers').insert({
+      user_id: userId, is_active: true, ...patch,
+    }).select('id,name,base_url,model,is_active,created_at').single();
+    if (error || !data) return json({ error: 'provider_save_failed' }, 500);
+    row = data;
+  }
+  return json({ ok: true, provider: row });
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+  const user = await requireUser(req);
+  if (!user) return json({ error: 'unauthenticated' }, 401);
+
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return json({ error: 'bad_request' }, 400);
+  }
+  const admin = adminClient();
+
+  // حفظ مزود (التشفير يتم هنا على الخادم).
+  if (body.op === 'save_provider') {
+    try {
+      return await saveProvider(admin, user.id, body as SaveProviderBody);
+    } catch (e) {
+      console.error('[meta-ai-generate] save_provider failed', (e as Error).message);
+      return json({ error: 'provider_save_failed' }, 500);
+    }
+  }
+
+  // توليد نص منشور.
+  const topic = String(body.topic ?? '').trim();
+  if (!topic) return json({ error: 'topic_required', message: 'اكتب موضوع المنشور أولاً' }, 400);
+  const language = body.language === 'en' ? 'en' : 'ar';
+  const platform = body.platform === 'instagram' ? 'instagram' : 'meta';
+  try {
+    const out = await generatePostText(admin, user.id, {
+      topic,
+      tone: String(body.tone ?? ''),
+      platform,
+      language,
+      providerId: body.provider_id ? String(body.provider_id) : null,
+    });
+    return json({ ok: true, ...out });
+  } catch (e) {
+    const msg = (e as Error).message;
+    if (msg === 'no_active_ai_provider') {
+      return json({ error: msg, message: 'لا يوجد مزود ذكاء اصطناعي نشط — أضفه من الإعدادات أولاً' }, 400);
+    }
+    if (msg === 'ai_provider_not_found') {
+      return json({ error: msg, message: 'المزود المحدد غير موجود' }, 404);
+    }
+    if (msg === 'ai_provider_key_missing') {
+      return json({ error: msg, message: 'المزود بلا مفتاح — أدخل المفتاح من الإعدادات' }, 400);
+    }
+    if (msg === 'ai_empty_response') {
+      return json({ error: msg, message: 'المزود أعاد رداً فارغاً — جرّب مرة أخرى' }, 502);
+    }
+    if (e instanceof AiProviderError) {
+      return json({ error: 'ai_provider_error', message: msg.replace(/^ai_provider_error: /, '') }, 502);
+    }
+    console.error('[meta-ai-generate]', msg);
+    return json({ error: 'generate_failed' }, 500);
+  }
+});
