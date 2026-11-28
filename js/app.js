@@ -34,6 +34,7 @@
     { type: 'link', id: 'operations', href: 'operations.html', ic: 'activity', t: 'العمليات' },
     { type: 'link', id: 'analytics', href: 'analytics.html', ic: 'chart', t: 'التحليلات' },
     { type: 'link', id: 'notifications', href: 'notifications.html', ic: 'bell', t: 'الإشعارات', badgeN: unread },
+    { type: 'link', id: 'inbox', href: 'inbox.html', ic: 'inbox', t: 'البريد الوارد' },
     { type: 'link', id: 'settings', href: 'settings.html', ic: 'gear', t: 'الإعدادات' }
   ];
 

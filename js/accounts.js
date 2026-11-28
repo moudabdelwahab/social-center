@@ -291,12 +291,8 @@
         confirmText: `فصل ${targets.length} ${targets.length === 1 ? 'حساب' : 'حسابات'}`,
         onConfirm: async () => {
           busy = true;
-          const settled = await Promise.allSettled(targets.map(a => DB.accounts.remove(a.id)));
-          const results = settled.map((s, i) => ({
-            name: targets[i].name, ok: s.status === 'fulfilled',
-            error: s.status === 'rejected' ? (s.reason?.message || String(s.reason)) : null
-          }));
-          results.forEach((r, i) => { if (r.ok) { sel.delete(targets[i].id); DB.audit('account_disconnected', 'account', targets[i].id); } });
+          const results = await Promise.all(targets.map(a => disconnectOne(a)));
+          results.forEach((r, i) => { if (r.ok) sel.delete(targets[i].id); });
           const okN = results.filter(r => r.ok).length;
           if (okN) await DB.notifications.create({
             type: 'account_disconnected', title: 'تم فصل حسابات',
@@ -309,14 +305,14 @@
       });
     }
 
-    /* ---------- مزامنة جماعية ---------- */
+    /* ---------- مزامنة جماعية — حقيقية عبر meta-sync ----------
+       (الإصلاح: القديمة كانت تحدّث last_sync_at فقط وتدّعي مزامنة.) */
     async function bulkSync() {
       if (busy || !sel.size) return;
       busy = true;
       const targets = [...sel].map(id => cache.find(a => a.id === id)).filter(Boolean);
-      toast('جارٍ إعادة المزامنة…', { type: 'info', duration: 1500 });
-      const stamp = new Date().toISOString();
-      const settled = await Promise.allSettled(targets.map(a => DB.accounts.update(a.id, { last_sync_at: stamp })));
+      toast('جارٍ إعادة المزامنة مع Meta…', { type: 'info', duration: 1500 });
+      const settled = await Promise.allSettled(targets.map(a => DB.meta.sync(a.id)));
       const results = settled.map((s, i) => ({
         name: targets[i].name, ok: s.status === 'fulfilled',
         error: s.status === 'rejected' ? (s.reason?.message || String(s.reason)) : null
@@ -326,14 +322,40 @@
       await load(); render();
     }
 
+    /* فصل حساب واحد مع إبطال رمزه لدى Meta عبر meta-disconnect.
+       إن لم تكن الدالة منشورة بعد (404) نلجأ للفصل المحلي فقط مع
+       تحذير صريح أن الرمز لم يُبطل لدى Meta — لا ندّعي إبطالاً. */
+    async function disconnectOne(a) {
+      try {
+        const r = await DB.meta.disconnect(a.id);
+        DB.audit('account_disconnected', 'account', a.id);
+        return { name: a.name, ok: true, revoked: !!r.revoked_at_meta,
+          error: r.revoke_error ? 'فُصل الحساب لكن إبطال الرمز لدى Meta فشل: ' + r.revoke_error : null };
+      } catch (e) {
+        if (e.status === 404) {
+          try {
+            await DB.accounts.remove(a.id);
+            DB.audit('account_disconnected', 'account', a.id);
+            return { name: a.name, ok: true, revoked: false,
+              error: 'فُصل محلياً فقط — الرمز لم يُبطل لدى Meta لأن دالة الفصل غير منشورة بعد. انشر دوال Supabase أولاً.' };
+          } catch (e2) { return { name: a.name, ok: false, error: e2.message }; }
+        }
+        return { name: a.name, ok: false, error: e.message };
+      }
+    }
+
     /* ---------- إجراءات الصف الواحد ---------- */
     window.accPage = (p) => { page = p; render(); };
 
     window.syncAcc = async (id) => {
       try {
-        await DB.accounts.update(id, { last_sync_at: new Date().toISOString() });
-        toast('تم تحديث وقت المزامنة', { body: 'المزامنة الفعلية مع المنصة تتطلب ربط OAuth', type: 'ok' });
-      } catch (e) { toast(e.message, { type: 'err' }); }
+        const r = await DB.meta.sync(id);
+        if (r.partial) toast('تمت المزامنة جزئياً', { body: 'لا مقاييس متابعين لهذا النوع من الحسابات — حُدّث وقت المزامنة فقط', type: 'info' });
+        else toast('تمت المزامنة مع Meta', { body: r.followers != null ? `المتابعون الآن: ${fmtNum(r.followers)}` : '', type: 'ok' });
+      } catch (e) {
+        if (e.data?.reconnect || e.code === 'token_invalid') toast('انتهت صلاحية الاتصال — أعد ربط الحساب', { type: 'warn' });
+        else toast('تعذّرت المزامنة: ' + e.message, { type: 'err' });
+      }
       await load(); render();
     };
 
@@ -349,16 +371,17 @@
     window.disconnectAcc = (id) => {
       const a = cache.find(x => x.id === id);
       confirmDialog({
-        message: `سيتم فصل الحساب <b>${esc(a?.name)}</b> وإبطال صلاحياته. هل أنت متأكد؟`,
+        message: `سيتم فصل الحساب <b>${esc(a?.name)}</b> وإبطال صلاحياته لدى Meta. هل أنت متأكد؟`,
         confirmText: 'فصل الحساب',
         onConfirm: async () => {
-          try {
-            await DB.accounts.remove(id);
-            DB.audit('account_disconnected', 'account', id);
+          const r = await disconnectOne(a || { id, name: '' });
+          if (r.ok) {
             await DB.notifications.create({ type: 'account_disconnected', title: 'تم فصل حساب', body: a?.name }).catch(() => {});
             sel.delete(id);
-            toast('تم فصل الحساب', { type: 'ok' });
-          } catch (e) { toast(e.message, { type: 'err' }); }
+            toast(r.revoked ? 'تم فصل الحساب وإبطال رمزه لدى Meta' : 'تم فصل الحساب', {
+              body: r.error || '', type: r.error ? 'warn' : 'ok', duration: r.error ? 7000 : 3000,
+            });
+          } else toast('تعذّر فصل الحساب: ' + (r.error || 'خطأ غير معروف'), { type: 'err' });
           await load(); render();
         }
       });
@@ -436,15 +459,32 @@
       render();
     };
     window.disconnectDet = (aid) => confirmDialog({
-      message: 'سيتم فصل هذا الحساب نهائيًا.', confirmText: 'فصل الحساب',
+      message: 'سيتم فصل هذا الحساب نهائيًا وإبطال رمزه لدى Meta.', confirmText: 'فصل الحساب',
       onConfirm: async () => {
-        try { await DB.accounts.remove(aid); DB.audit('account_disconnected', 'account', aid); location.href = 'accounts.html'; }
-        catch (e) { toast(e.message, { type: 'err' }); }
+        try {
+          const r = await DB.meta.disconnect(aid);
+          DB.audit('account_disconnected', 'account', aid);
+          if (!r.revoked_at_meta) toast('فُصل الحساب لكن إبطال الرمز لدى Meta فشل — راجع سجل الأخطاء', { type: 'warn', duration: 7000 });
+          location.href = 'accounts.html';
+        } catch (e) {
+          if (e.status === 404) {
+            try {
+              await DB.accounts.remove(aid);
+              toast('فُصل الحساب محلياً فقط — الرمز لم يُبطل لدى Meta لأن دالة الفصل غير منشورة بعد', { type: 'warn', duration: 7000 });
+              location.href = 'accounts.html';
+            } catch (e2) { toast(e2.message, { type: 'err' }); }
+          } else toast('تعذّر فصل الحساب: ' + e.message, { type: 'err' });
+        }
       }
     });
     window.syncAcc = async (aid) => {
-      try { await DB.accounts.update(aid, { last_sync_at: new Date().toISOString() }); toast('تم تحديث وقت المزامنة', { type: 'ok' }); }
-      catch (e) { toast(e.message, { type: 'err' }); }
+      try {
+        const r = await DB.meta.sync(aid);
+        toast('تمت المزامنة مع Meta', { body: r.followers != null ? `المتابعون الآن: ${fmtNum(r.followers)}` : '', type: 'ok' });
+      } catch (e) {
+        if (e.data?.reconnect || e.code === 'token_invalid') toast('انتهت صلاحية الاتصال — أعد ربط الحساب', { type: 'warn' });
+        else toast('تعذّرت المزامنة: ' + e.message, { type: 'err' });
+      }
       render();
     };
     render();

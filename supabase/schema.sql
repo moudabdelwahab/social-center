@@ -77,6 +77,8 @@ CREATE TABLE IF NOT EXISTS posts (
   campaign_id uuid REFERENCES campaigns(id) ON DELETE SET NULL,
   content text NOT NULL, status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','scheduled','published','failed')),
   scheduled_at timestamptz, published_at timestamptz, recurrence text DEFAULT 'once',
+  -- الوسائط: إنستغرام يتطلب صورة/فيديو للنشر (Media Containers).
+  image_url text, media_type text CHECK (media_type IS NULL OR media_type IN ('image','video')),
   reach int DEFAULT 0, engagement int DEFAULT 0,
   created_by uuid REFERENCES profiles(id), created_at timestamptz DEFAULT now(), deleted_at timestamptz
 );
@@ -151,6 +153,46 @@ CREATE TABLE IF NOT EXISTS automations (
   updated_at timestamptz DEFAULT now()
 );
 
+-- ---------- OAuth: حالات أحادية الاستخدام + اتصالات Meta ----------
+-- (أُضيفت في migration 20260923150000 — كانت غائبة تماماً رغم
+-- اعتماد دالتي OAuth عليها. الرموز مشفرة AES-GCM، بلا عمود plaintext.)
+CREATE TABLE IF NOT EXISTS oauth_states (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  state text NOT NULL, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  redirect_to text,
+  expires_at timestamptz NOT NULL DEFAULT (now() + interval '10 minutes'),
+  used_at timestamptz, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_oauth_states_state ON oauth_states (state);
+
+CREATE TABLE IF NOT EXISTS meta_connections (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  user_id uuid REFERENCES auth.users(id) ON DELETE SET NULL,
+  meta_user_id text NOT NULL, meta_user_name text,
+  user_token_enc text, pages jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ad_accounts jsonb NOT NULL DEFAULT '[]'::jsonb,
+  scopes text[] NOT NULL DEFAULT '{}'::text[],
+  status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','reconnect','revoked','error')),
+  token_expires_at timestamptz, last_error_code text, last_sync_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_meta_connections_ws_user
+  ON meta_connections (workspace_id, meta_user_id);
+
+-- ---------- Inbox: رسائل/تعليقات واردة من meta-webhook ----------
+CREATE TABLE IF NOT EXISTS inbox_messages (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  platform text NOT NULL, external_id text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('message','comment','post','event')),
+  sender_id text, sender_name text, body text,
+  raw jsonb NOT NULL DEFAULT '{}'::jsonb, read_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_inbox_ws ON inbox_messages (workspace_id, created_at DESC);
+
 -- ---------- دوال RLS آمنة (تمنع recursion) ----------
 CREATE OR REPLACE FUNCTION public.is_member(ws uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
@@ -203,13 +245,21 @@ ALTER TABLE errors ENABLE ROW LEVEL SECURITY;
 ALTER TABLE analytics_daily ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE automations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE oauth_states ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meta_connections ENABLE ROW LEVEL SECURITY;
+ALTER TABLE inbox_messages ENABLE ROW LEVEL SECURITY;
+-- oauth_states و meta_connections بلا سياسات إطلاقاً: service-role
+-- فقط (الدوال تتجاوز RLS). أي مستخدم موثّق يُمنع منهما افتراضياً.
 
 CREATE POLICY p_profiles_self ON profiles FOR ALL USING (id = auth.uid()) WITH CHECK (id = auth.uid());
 CREATE POLICY p_profiles_team ON profiles FOR SELECT USING (
   EXISTS (SELECT 1 FROM workspace_members a JOIN workspace_members b ON a.workspace_id=b.workspace_id
           WHERE a.user_id = auth.uid() AND b.user_id = profiles.id));
 CREATE POLICY p_ws_read ON workspaces FOR SELECT USING (public.is_member(id));
-CREATE POLICY p_ws_ins ON workspaces FOR INSERT WITH CHECK (true);
+-- الإصلاح: القديمة كانت WITH CHECK (true) — أي موثّق (وحتى anon)
+-- ينشئ مساحات بلا قيد. مساحة المستخدم الأولى ينشئها الـtrigger
+-- (SECURITY DEFINER فيتجاوز RLS) فلا تتأثر.
+CREATE POLICY p_ws_ins ON workspaces FOR INSERT WITH CHECK (auth.uid() IS NOT NULL);
 CREATE POLICY p_ws_upd ON workspaces FOR UPDATE USING (public.can_admin(id));
 CREATE POLICY p_wm_read ON workspace_members FOR SELECT USING (public.is_member(workspace_id));
 CREATE POLICY p_wm_ins ON workspace_members FOR INSERT WITH CHECK (user_id = auth.uid() OR public.can_admin(workspace_id));
@@ -266,8 +316,12 @@ CREATE POLICY p_an_w ON analytics_daily FOR ALL USING (public.can_write(workspac
 CREATE POLICY p_audit_sel ON audit_logs FOR SELECT USING (public.is_member(workspace_id));
 CREATE POLICY p_audit_ins ON audit_logs FOR INSERT WITH CHECK (public.is_member(workspace_id));
 CREATE POLICY p_auto_all ON automations FOR ALL USING (public.is_member(workspace_id)) WITH CHECK (public.can_manage(workspace_id));
+CREATE POLICY p_inbox_sel ON inbox_messages FOR SELECT USING (public.is_member(workspace_id));
+CREATE POLICY p_inbox_upd ON inbox_messages FOR UPDATE USING (public.is_member(workspace_id));
+-- الإدخال في inbox_messages service-role فقط (meta-webhook).
 
 -- ---------- Realtime ----------
 ALTER PUBLICATION supabase_realtime ADD TABLE jobs;
 ALTER PUBLICATION supabase_realtime ADD TABLE notifications;
 ALTER PUBLICATION supabase_realtime ADD TABLE campaigns;
+ALTER PUBLICATION supabase_realtime ADD TABLE inbox_messages;

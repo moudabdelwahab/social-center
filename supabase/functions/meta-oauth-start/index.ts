@@ -19,14 +19,16 @@ const ALLOWED_ORIGIN = Deno.env.get('FRONTEND_URL') ?? 'https://social.md3.in';
 
 function corsHeaders(req: Request): Record<string, string> {
   const origin = req.headers.get('Origin') ?? '';
-  // لا نعيد إلا الـorigin المطابق تمامًا؛ أي origin آخر لا يحصل على السماح
-  const allow = origin === ALLOWED_ORIGIN ? origin : ALLOWED_ORIGIN;
-  return {
-    'Access-Control-Allow-Origin': allow,
+  // نعيد الـorigin المطابق فقط. أي origin آخر لا يحصل على
+  // Access-Control-Allow-Origin إطلاقاً — المتصفح يرفض الاستجابة.
+  // (الإصلاح: الكود السابق كان يعيد ALLOWED دائماً حتى لغير المطابق.)
+  const headers: Record<string, string> = {
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Vary': 'Origin',
   };
+  if (origin === ALLOWED_ORIGIN) headers['Access-Control-Allow-Origin'] = origin;
+  return headers;
 }
 
 const json = (req: Request, body: unknown, status = 200) =>
@@ -35,16 +37,28 @@ const json = (req: Request, body: unknown, status = 200) =>
     headers: { ...corsHeaders(req), 'Content-Type': 'application/json; charset=utf-8' },
   });
 
-// الصلاحيات — مطابقة لوظائف Mad3oom الفعلية فقط، بلا زيادات
-const SCOPES = [
+// الصلاحيات — مطابقة تماماً لما يفحصه meta-oauth-callback عند اشتقاق
+// مهام الصفحة (MODERATE/MESSAGING) وما يحتاجه النشر والرسائل.
+// ملاحظة: whatsapp_business_messaging مقصود إضافته لاحقاً فقط مع
+// WhatsApp Business Account منفصل (WABA) — انظر README.
+// القائمة مصدر واحد: تُستخدم هنا كسلسلة، وفي الـcallback كمصفوفة.
+export const SCOPES_LIST = [
   'pages_show_list',
   'pages_manage_posts',
   'pages_read_engagement',
+  'pages_manage_metadata',
+  'pages_manage_engagement',
+  'pages_messaging',
+  'pages_read_user_content',
   'read_insights',
   'instagram_basic',
   'instagram_content_publish',
+  'instagram_manage_comments',
+  'instagram_manage_messages',
+  'business_management',
   'ads_read',
-].join(',');
+];
+const SCOPES = SCOPES_LIST.join(',');
 
 Deno.serve(async (req: Request) => {
   // ---------- preflight: يُرد قبل أي منطق ----------
@@ -77,9 +91,15 @@ Deno.serve(async (req: Request) => {
     return json(req, { error: 'insufficient_role' }, 403);
   }
 
-  // 3) state أحادي الاستخدام مرتبط بالمستخدم والـWorkspace
+  // 3) state أحادي الاستخدام مرتبط بالمستخدم والـWorkspace.
+  // expires_at يُضبط صراحةً (10 دقائق): الكود السابق كان يعتمد على
+  // default في العمود، وإن كان nullable بلا default فكل state يُرفض
+  // كمنتهٍ (new Date(null) = epoch 1970). انظر migration 20260923150000.
   const state = crypto.randomUUID() + '.' + crypto.randomUUID();
-  const { error: stErr } = await admin.from('oauth_states').insert({ state, user_id: userId, workspace_id: workspaceId });
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const { error: stErr } = await admin.from('oauth_states').insert({
+    state, user_id: userId, workspace_id: workspaceId, expires_at: expiresAt,
+  });
   if (stErr) { console.error('[oauth-start] state insert failed:', stErr.code); return json(req, { error: 'internal' }, 500); }
 
   // 4) رابط تفويض Meta

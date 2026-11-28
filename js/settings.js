@@ -62,7 +62,9 @@
         <div class="setting-row"><div><div class="sr-t">المصادقة الثنائية (2FA)</div><div class="sr-s">طبقة حماية إضافية</div></div>
           <span class="badge bg-gray"><span class="bd"></span>قريبًا</span></div>
         <div class="setting-row"><div><div class="sr-t">إنهاء كل الجلسات</div><div class="sr-s">تسجيل خروج من كل الأجهزة</div></div>
-          <button class="btn btn-danger btn-sm" onclick="confirmDialog({title:'إنهاء الجلسات',message:'سيتم تسجيل خروجك الآن.',confirmText:'متابعة',onConfirm:()=>Auth.signOut()})">إنهاء الكل</button></div></div>
+          <button class="btn btn-danger btn-sm" onclick="confirmDialog({title:'إنهاء الجلسات',message:'سيتم تسجيل خروجك الآن.',confirmText:'متابعة',onConfirm:()=>Auth.signOut()})">إنهاء الكل</button></div>
+        <div class="setting-row"><div><div class="sr-t">حذف الحساب نهائيًا</div><div class="sr-s">يفصل كل الحسابات المربوطة ويبطل رموزها لدى Meta، ويسجّل طلب حذف نهائي لبياناتك</div></div>
+          <button class="btn btn-danger btn-sm" onclick="requestAccountDeletion()">حذف الحساب نهائيًا</button></div></div>
         <div class="card"><div class="card-title mb-2">${icon('shield', 17)} حماية البيانات</div>
           <div class="mini-list small muted">
             <div class="mini-row">${icon('check', 14)} الجلسات عبر Supabase Auth مع تجديد تلقائي للرموز</div>
@@ -100,6 +102,36 @@
       </div>`;
   }
   window.setPanel = (p) => { panel = p; history.replaceState(null, '', '#' + p); render(); };
+  /* طلب حذف حساب حقيقي: فصل كل حساب (مع إبطال رمزه لدى Meta عبر
+     meta-disconnect) + تسجيل طلب الحذف في سجل التدقيق برقم مرجعي.
+     حذف صف المستخدم من Auth يتم من لوحة Supabase (يتطلب Service Role)
+     — يُذكر ذلك صراحةً في نافذة التأكيد بدل ادعاء حذف فوري كامل. */
+  window.requestAccountDeletion = () => confirmDialog({
+    title: 'حذف الحساب نهائيًا',
+    message: 'سيتم فصل كل الحسابات المربوطة وإبطال رموزها لدى Meta، وتسجيل طلب حذف نهائي لبياناتك (يُنفَّذ خلال 30 يومًا كحد أقصى). حذف صف المستخدم من نظام المصادقة يتم من لوحة Supabase. هل أنت متأكد؟ لا يمكن التراجع.',
+    confirmText: 'تأكيد حذف الحساب',
+    onConfirm: async () => {
+      const ref = 'DEL-' + Date.now().toString(36).toUpperCase();
+      let disconnected = 0, failed = 0;
+      for (const a of accs) {
+        try { await DB.meta.disconnect(a.id); disconnected++; }
+        catch (e) {
+          if (e.status === 404) { try { await DB.accounts.remove(a.id); disconnected++; } catch { failed++; } }
+          else failed++;
+        }
+      }
+      DB.audit('account_deletion_requested', 'profile', S.user.id);
+      try {
+        await DB.notifications.create({ type: 'account_disconnected', title: 'طلب حذف حساب', body: `الرقم المرجعي: ${ref} — فُصل ${disconnected} حسابات${failed ? ` · فشل ${failed}` : ''}` });
+      } catch {}
+      openModal({
+        title: 'تم تسجيل طلب الحذف', size: 'sm',
+        body: `<p>الرقم المرجعي: <b class="mono" dir="ltr">${ref}</b></p>
+          <p class="small muted">فُصل ${disconnected} حسابات${failed ? ` · تعذّر فصل ${failed} (راجع صفحة الحسابات)` : ''}. تُحذف بياناتك نهائياً خلال 30 يوماً كحد أقصى. للاستفسار راسل بريد الخصوصية الموضح في صفحة حذف البيانات.</p>`,
+        actions: `<button class="btn btn-primary" id="da-ok">تم</button>`
+      }).el.querySelector('#da-ok').onclick = function () { this.closest('.modal-back')?.remove(); document.body.style.overflow = ''; };
+    }
+  });
   window.saveProfile = async (btn) => {
     const done = btnBusy(btn);
     try {

@@ -25,6 +25,7 @@
         <select class="select" id="op-camp" style="max-width:220px"><option value="">كل الحملات</option>
           ${camps.map(c => `<option value="${c.id}" ${campId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
         <button class="btn btn-ghost btn-sm" onclick="opRefresh()">${icon('sync', 14)} تحديث</button>
+        ${can('manager') ? `<button class="btn btn-primary btn-sm" onclick="opRunWorker(this)">${icon('play', 14)} تشغيل الـWorker الآن</button>` : ''}
       </div>
       <div class="table-wrap"><table class="tbl"><thead><tr>
         <th>#</th><th>العملية</th><th>الحملة</th><th>الحساب</th><th>الحالة</th><th>المحاولات</th><th>أُنشئت</th><th>الخطأ</th><th></th>
@@ -51,6 +52,17 @@
   window.opFilter = (v) => { status = v; page = 1; render(); };
   window.opPage = (p) => { page = p; render(); };
   window.opRefresh = () => render();
+  /* تشغيل يدوي للـWorker: يستهلك المهام المعلقة الآن (يتطلب نشر الدوال). */
+  window.opRunWorker = async (btn) => {
+    const done = btn ? btnBusy(btn, 'جارٍ التنفيذ…') : () => {};
+    try {
+      const r = await DB.meta.runWorker();
+      toast('نفّذ الـWorker المهام المعلقة', { body: `عولجت ${r.processed ?? 0} مهمة`, type: 'ok' });
+    } catch (e) {
+      toast(e.status === 404 ? 'دالة الـWorker غير منشورة بعد على Supabase — انشر الدوال أولاً' : 'تعذّر تشغيل الـWorker: ' + e.message, { type: 'err', duration: 7000 });
+    }
+    done(); render();
+  };
   window.opRetry = async (id) => {
     try { await DB.jobs.update(id, { status: 'pending', retry_count: 0, error_message: null }); DB.audit('job_retried', 'job', id); toast('أُعيدت المهمة إلى قائمة الانتظار', { type: 'ok' }); }
     catch (e) { toast(e.message, { type: 'err' }); }
