@@ -28,6 +28,11 @@ export type MetaConnection = {
   scopes?: string[];
   status?: string;
   token_expires_at?: string | null;
+  // ختم آخر محاولة تجديد (لمنع إعادة المحاولة كل 5 دقائق عند
+  // الفشل) + تواريخ الصف — تُستخدم عند غياب token_expires_at.
+  token_refresh_attempted_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 };
 
 /** كل اتصالات مساحة العمل (service-role). */

@@ -91,23 +91,23 @@ export class AiProviderError extends Error {
 }
 
 /**
- * تحميل مزود المستخدم (المحدد، أو أول نشط) وفك تشفير مفتاحه.
+ * تحميل مزود مساحة العمل (المحدد، أو أول نشط) وفك تشفير مفتاحه.
  * بلا مزود → 'no_active_ai_provider' / 'ai_provider_not_found'،
  * وبلا مفتاح → 'ai_provider_key_missing'.
  */
 export async function loadProvider(
   admin: ReturnType<typeof adminClient>,
-  userId: string,
+  workspaceId: string,
   providerId?: string | null,
 ): Promise<AiProvider> {
   let row: Record<string, unknown> | null = null;
   if (providerId) {
     const { data } = await admin.from('ai_providers').select('*')
-      .eq('id', providerId).eq('user_id', userId).maybeSingle();
+      .eq('id', providerId).eq('workspace_id', workspaceId).maybeSingle();
     row = data;
   } else {
     const { data } = await admin.from('ai_providers').select('*')
-      .eq('user_id', userId).eq('is_active', true)
+      .eq('workspace_id', workspaceId).eq('is_active', true)
       .order('created_at', { ascending: true }).limit(1).maybeSingle();
     row = data;
   }
@@ -161,13 +161,13 @@ export async function callChatCompletion(
   return parseChatResponse(data);
 }
 
-/** توليد نص منشور: تحميل المزود ثم استدعاؤه. */
+/** توليد نص منشور: تحميل مزود مساحة العمل ثم استدعاؤه. */
 export async function generatePostText(
   admin: ReturnType<typeof adminClient>,
-  userId: string,
+  workspaceId: string,
   input: GenerateInput & { providerId?: string | null },
 ): Promise<{ text: string; hashtags: string[]; provider: string; model: string }> {
-  const provider = await loadProvider(admin, userId, input.providerId ?? null);
+  const provider = await loadProvider(admin, workspaceId, input.providerId ?? null);
   const out = await callChatCompletion(provider, input);
   return { ...out, provider: provider.name, model: provider.model };
 }

@@ -262,8 +262,15 @@ Deno.serve(async (req: Request) => {
         client_secret: META_APP_SECRET, fb_exchange_token: shortTok.access_token,
       });
       userToken = longTok.access_token as string;
-      expiresAt = longTok.expires_in
-        ? new Date(Date.now() + Number(longTok.expires_in) * 1000).toISOString() : null;
+      // Meta يعيد عادةً expires_in (~60 يوماً)؛ وإن غاب (حدث فعلياً في
+      // ربط 2026-11-28 فبقي token_expires_at NULL وتعطّل التجديد)،
+      // نفترض 60 يوماً من الآن بدل ترك الحقل فارغاً.
+      if (longTok.expires_in) {
+        expiresAt = new Date(Date.now() + Number(longTok.expires_in) * 1000).toISOString();
+      } else {
+        console.warn('[meta-oauth-callback] long-lived exchange returned no expires_in — assuming 60 days');
+        expiresAt = new Date(Date.now() + 5184000 * 1000).toISOString();
+      }
     } catch {
       // سُجّل بالفعل بتفاصيل Meta الآمنة في graphGet
       return go(req, { meta: 'error', reason: 'exchange_failed' });

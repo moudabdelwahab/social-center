@@ -6,13 +6,14 @@
 CREATE TABLE IF NOT EXISTS plans (
   code text PRIMARY KEY, name text NOT NULL,
   max_accounts int DEFAULT 10, max_campaigns int DEFAULT 5,
-  max_users int DEFAULT 2, max_jobs_per_month int DEFAULT 1000
+  max_users int DEFAULT 2, max_jobs_per_month int DEFAULT 1000,
+  max_workspaces int NOT NULL DEFAULT 1
 );
 INSERT INTO plans VALUES
-  ('starter','المبتدئة',10,5,2,1000),
-  ('professional','الاحترافية',100,50,10,20000),
-  ('business','الأعمال',1000,300,50,200000),
-  ('enterprise','المؤسسات',100000,10000,1000,10000000)
+  ('starter','المبتدئة',10,5,2,1000,1),
+  ('professional','الاحترافية',100,50,10,20000,3),
+  ('business','الأعمال',1000,300,50,200000,10),
+  ('enterprise','المؤسسات',100000,10000,1000,10000000,100)
 ON CONFLICT (code) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS profiles (
@@ -220,6 +221,9 @@ BEGIN
   ws_name := COALESCE(NULLIF(NEW.raw_user_meta_data->>'workspace_name',''),
              COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email,'@',1)) || '''s Workspace');
   INSERT INTO workspaces (name) VALUES (ws_name) RETURNING id INTO ws_id;
+  -- الاشتراك قبل عضوية المالك: trigger الإنفاذ يتطلب اشتراكاً سارياً.
+  INSERT INTO subscriptions (workspace_id, plan_code, status, starts_at, ends_at)
+  VALUES (ws_id, 'starter', 'trialing', now(), now() + interval '14 days');
   INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (ws_id, NEW.id, 'owner');
   RETURN NEW;
 END $$;
@@ -248,6 +252,9 @@ ALTER TABLE automations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE oauth_states ENABLE ROW LEVEL SECURITY;
 ALTER TABLE meta_connections ENABLE ROW LEVEL SECURITY;
 ALTER TABLE inbox_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE plans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE subscriptions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_invites ENABLE ROW LEVEL SECURITY;
 -- oauth_states و meta_connections بلا سياسات إطلاقاً: service-role
 -- فقط (الدوال تتجاوز RLS). أي مستخدم موثّق يُمنع منهما افتراضياً.
 
@@ -262,8 +269,19 @@ CREATE POLICY p_ws_read ON workspaces FOR SELECT USING (public.is_member(id));
 CREATE POLICY p_ws_ins ON workspaces FOR INSERT WITH CHECK (auth.uid() IS NOT NULL);
 CREATE POLICY p_ws_upd ON workspaces FOR UPDATE USING (public.can_admin(id));
 CREATE POLICY p_wm_read ON workspace_members FOR SELECT USING (public.is_member(workspace_id));
-CREATE POLICY p_wm_ins ON workspace_members FOR INSERT WITH CHECK (user_id = auth.uid() OR public.can_admin(workspace_id));
-CREATE POLICY p_wm_upd ON workspace_members FOR UPDATE USING (public.can_admin(workspace_id));
+CREATE POLICY p_wm_ins ON workspace_members FOR INSERT WITH CHECK (
+  workspace_members.user_id = auth.uid()
+  AND EXISTS (
+    SELECT 1 FROM workspace_invites i
+    WHERE i.workspace_id = workspace_members.workspace_id
+      AND lower(i.email) = lower(auth.jwt() ->> 'email')
+      AND i.status = 'pending' AND i.expires_at > now()
+      AND i.role = workspace_members.role
+  )
+);
+CREATE POLICY p_wm_upd ON workspace_members FOR UPDATE
+  USING (public.can_admin(workspace_id))
+  WITH CHECK (role <> 'owner' OR public.my_role(workspace_id) = 'owner');
 CREATE POLICY p_wm_del ON workspace_members FOR DELETE USING (public.can_admin(workspace_id) AND role <> 'owner');
 -- المشرفون فأعلى يرون الصفوف المحذوفة ناعمًا أيضًا: الحذف الناعم
 -- UPDATE، وPostgres يطبّق سياسات SELECT على الصف بعد التحديث.
@@ -332,6 +350,8 @@ ALTER PUBLICATION supabase_realtime ADD TABLE inbox_messages;
 CREATE TABLE IF NOT EXISTS ai_providers (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  -- مساحة العمل المالكة للمزود (توحيد SaaS Phase 1 — الصلاحية مساحية).
+  workspace_id uuid REFERENCES workspaces(id) ON DELETE CASCADE,
   name text NOT NULL,
   base_url text NOT NULL CHECK (base_url ~ '^https?://'),
   model text NOT NULL,
@@ -340,8 +360,8 @@ CREATE TABLE IF NOT EXISTS ai_providers (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS idx_ai_providers_user
-  ON ai_providers (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_providers_ws
+  ON ai_providers (workspace_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS automation_rules (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -370,6 +390,228 @@ CREATE INDEX IF NOT EXISTS idx_rules_due
 ALTER TABLE ai_providers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE automation_rules ENABLE ROW LEVEL SECURITY;
 CREATE POLICY p_aip_all ON ai_providers FOR ALL
-  USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
+  USING (public.is_member(workspace_id)) WITH CHECK (public.can_manage(workspace_id));
 CREATE POLICY p_ar_all ON automation_rules FOR ALL
-  USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
+  USING (public.is_member(workspace_id)) WITH CHECK (public.can_manage(workspace_id));
+
+-- ---------- النشر المتكرر اليدوي (migration 20261128160000) ----------
+CREATE TABLE IF NOT EXISTS recurring_post_schedules (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  post_id uuid NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  account_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+  schedule_time time NOT NULL,
+  schedule_days int[] NOT NULL DEFAULT '{0,1,2,3,4,5,6}'::int[],
+  next_run_at timestamptz,
+  last_run_at timestamptz,
+  ends_at timestamptz,
+  max_occurrences int CHECK (max_occurrences IS NULL OR max_occurrences > 0),
+  occurrences int NOT NULL DEFAULT 0,
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_rps_ws
+  ON recurring_post_schedules (workspace_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_rps_due
+  ON recurring_post_schedules (active, next_run_at) WHERE active;
+ALTER TABLE recurring_post_schedules ENABLE ROW LEVEL SECURITY;
+CREATE POLICY p_rps_all ON recurring_post_schedules FOR ALL
+  USING (public.is_member(workspace_id)) WITH CHECK (public.can_manage(workspace_id));
+
+-- ---------- SaaS Phase 1: اشتراكات يدوية + دعوات (migration 20261128170000) ----------
+-- الخطط: قراءة عامة للموثّقين (كتالوج) — الكتابة service-role فقط.
+CREATE POLICY p_plans_sel ON plans FOR SELECT TO authenticated USING (true);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  plan_code text NOT NULL REFERENCES plans(code),
+  status text NOT NULL DEFAULT 'trialing'
+    CHECK (status IN ('trialing', 'active', 'past_due', 'cancelled')),
+  starts_at timestamptz NOT NULL DEFAULT now(),
+  ends_at timestamptz,
+  notes text,
+  created_by uuid REFERENCES profiles(id),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sub_active ON subscriptions (workspace_id)
+  WHERE status IN ('trialing', 'active');
+ALTER TABLE subscriptions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY p_sub_sel ON subscriptions FOR SELECT
+  USING (public.is_member(workspace_id));
+-- بلا سياسات كتابة: التفعيل يدوي عبر service-role.
+
+CREATE TABLE IF NOT EXISTS workspace_invites (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  workspace_name text NOT NULL DEFAULT '',
+  email text NOT NULL,
+  role text NOT NULL CHECK (role IN ('viewer', 'editor', 'manager', 'admin')),
+  invited_by uuid REFERENCES profiles(id),
+  token uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE,
+  status text NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'accepted', 'revoked', 'expired')),
+  expires_at timestamptz NOT NULL DEFAULT (now() + interval '7 days'),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE workspace_invites ENABLE ROW LEVEL SECURITY;
+CREATE POLICY p_inv_sel ON workspace_invites FOR SELECT USING (
+  public.can_admin(workspace_id)
+  OR lower(email) = lower(auth.jwt() ->> 'email')
+);
+CREATE POLICY p_inv_ins ON workspace_invites FOR INSERT
+  WITH CHECK (public.can_admin(workspace_id));
+CREATE POLICY p_inv_upd ON workspace_invites FOR UPDATE USING (
+  public.can_admin(workspace_id)
+  OR (lower(email) = lower(auth.jwt() ->> 'email') AND status = 'pending')
+) WITH CHECK (status IN ('accepted', 'revoked', 'expired'));
+CREATE POLICY p_inv_del ON workspace_invites FOR DELETE
+  USING (public.can_admin(workspace_id));
+
+-- حالة الاشتراك + خطة المساحة + إنفاذ الحدود (انظر الهجرة للتفاصيل
+-- الكاملة — الدوال هنا مطابقة لها حرفياً).
+CREATE OR REPLACE FUNCTION public.subscription_state(ws uuid) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = public AS $$
+DECLARE r record;
+BEGIN
+  SELECT status, ends_at INTO r FROM subscriptions
+    WHERE workspace_id = ws AND status IN ('trialing', 'active')
+    ORDER BY created_at DESC LIMIT 1;
+  IF r IS NULL THEN
+    IF EXISTS (SELECT 1 FROM subscriptions WHERE workspace_id = ws AND status = 'past_due') THEN
+      RETURN 'past_due';
+    END IF;
+    IF EXISTS (SELECT 1 FROM subscriptions WHERE workspace_id = ws AND status = 'cancelled') THEN
+      RETURN 'cancelled';
+    END IF;
+    RETURN 'none';
+  END IF;
+  IF r.ends_at IS NULL OR r.ends_at > now() THEN RETURN r.status; END IF;
+  RETURN 'expired';
+END $$;
+
+CREATE OR REPLACE FUNCTION public.workspace_plan(ws uuid) RETURNS plans
+LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
+  SELECT p.* FROM plans p JOIN workspaces w ON w.plan_code = p.code WHERE w.id = ws
+$$;
+
+-- ---------- إنفاذ حدود الخطة من الخادم (SaaS Phase 1) ----------
+CREATE OR REPLACE FUNCTION public.enforce_plan_limits() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  st text;
+  lim plans;
+  n int;
+  maxws int;
+BEGIN
+  IF TG_TABLE_NAME = 'workspaces' THEN
+    SELECT count(*) INTO n FROM workspace_members
+      WHERE user_id = auth.uid() AND role = 'owner';
+    IF n = 0 THEN RETURN NEW; END IF;
+    SELECT COALESCE(MAX(p.max_workspaces), 1) INTO maxws
+      FROM subscriptions s JOIN plans p ON p.code = s.plan_code
+      WHERE s.status IN ('trialing', 'active')
+        AND (s.ends_at IS NULL OR s.ends_at > now())
+        AND s.workspace_id IN (
+          SELECT workspace_id FROM workspace_members
+          WHERE user_id = auth.uid() AND role = 'owner');
+    IF n >= maxws THEN
+      RAISE EXCEPTION 'وصلتَ لحد المساحات في خطتك (% مساحات) — راسل الدعم لترقية خطتك', maxws;
+    END IF;
+    RETURN NEW;
+  END IF;
+  st := public.subscription_state(NEW.workspace_id);
+  IF st = 'expired' OR st = 'past_due' THEN
+    RAISE EXCEPTION 'اشتراك مساحة العمل منتهٍ — تواصل مع الدعم على support@mad3oom.com لتفعيل خطتك';
+  END IF;
+  IF st = 'none' THEN
+    RAISE EXCEPTION 'لا يوجد اشتراك فعّال لمساحة العمل — تواصل مع الدعم على support@mad3oom.com';
+  END IF;
+  lim := public.workspace_plan(NEW.workspace_id);
+  IF TG_TABLE_NAME = 'social_accounts' THEN
+    SELECT count(*) INTO n FROM social_accounts
+      WHERE workspace_id = NEW.workspace_id AND deleted_at IS NULL;
+    IF n >= lim.max_accounts THEN
+      RAISE EXCEPTION 'وصلتَ لحد الحسابات في خطتك (% حسابات) — رقِّ خطتك لإضافة المزيد', lim.max_accounts;
+    END IF;
+  ELSIF TG_TABLE_NAME = 'campaigns' THEN
+    SELECT count(*) INTO n FROM campaigns
+      WHERE workspace_id = NEW.workspace_id AND deleted_at IS NULL;
+    IF n >= lim.max_campaigns THEN
+      RAISE EXCEPTION 'وصلتَ لحد الحملات في خطتك (% حملات) — رقِّ خطتك لإضافة المزيد', lim.max_campaigns;
+    END IF;
+  ELSIF TG_TABLE_NAME = 'jobs' THEN
+    SELECT count(*) INTO n FROM jobs
+      WHERE workspace_id = NEW.workspace_id
+        AND created_at >= date_trunc('month', now());
+    IF n >= lim.max_jobs_per_month THEN
+      RAISE EXCEPTION 'وصلتَ لحد عمليات هذا الشهر في خطتك (% عملية) — رقِّ خطتك أو انتظر الشهر القادم', lim.max_jobs_per_month;
+    END IF;
+  ELSIF TG_TABLE_NAME = 'workspace_members' THEN
+    SELECT count(*) INTO n FROM workspace_members
+      WHERE workspace_id = NEW.workspace_id;
+    IF n >= lim.max_users THEN
+      RAISE EXCEPTION 'وصلتَ لحد أعضاء الفريق في خطتك (% أعضاء) — رقِّ خطتك لدعوة المزيد', lim.max_users;
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_plan_limits_ws ON workspaces;
+CREATE TRIGGER trg_plan_limits_ws BEFORE INSERT ON workspaces
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_plan_limits();
+DROP TRIGGER IF EXISTS trg_plan_limits_acc ON social_accounts;
+CREATE TRIGGER trg_plan_limits_acc BEFORE INSERT ON social_accounts
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_plan_limits();
+DROP TRIGGER IF EXISTS trg_plan_limits_camp ON campaigns;
+CREATE TRIGGER trg_plan_limits_camp BEFORE INSERT ON campaigns
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_plan_limits();
+DROP TRIGGER IF EXISTS trg_plan_limits_jobs ON jobs;
+CREATE TRIGGER trg_plan_limits_jobs BEFORE INSERT ON jobs
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_plan_limits();
+DROP TRIGGER IF EXISTS trg_plan_limits_wm ON workspace_members;
+CREATE TRIGGER trg_plan_limits_wm BEFORE INSERT ON workspace_members
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_plan_limits();
+
+CREATE OR REPLACE FUNCTION public.check_plan_limit(p_workspace_id uuid, p_kind text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = public AS $$
+DECLARE
+  st text; lim plans; n int;
+BEGIN
+  IF NOT public.is_member(p_workspace_id) THEN
+    RETURN jsonb_build_object('allowed', false, 'reason', 'forbidden');
+  END IF;
+  st := public.subscription_state(p_workspace_id);
+  IF st IN ('expired', 'past_due', 'none') THEN
+    RETURN jsonb_build_object('allowed', false, 'reason', 'subscription_expired');
+  END IF;
+  lim := public.workspace_plan(p_workspace_id);
+  IF p_kind = 'accounts' THEN
+    SELECT count(*) INTO n FROM social_accounts
+      WHERE workspace_id = p_workspace_id AND deleted_at IS NULL;
+    IF n >= lim.max_accounts THEN
+      RETURN jsonb_build_object('allowed', false, 'reason', 'limit', 'limit', lim.max_accounts, 'used', n);
+    END IF;
+  ELSIF p_kind = 'campaigns' THEN
+    SELECT count(*) INTO n FROM campaigns
+      WHERE workspace_id = p_workspace_id AND deleted_at IS NULL;
+    IF n >= lim.max_campaigns THEN
+      RETURN jsonb_build_object('allowed', false, 'reason', 'limit', 'limit', lim.max_campaigns, 'used', n);
+    END IF;
+  ELSIF p_kind = 'users' THEN
+    SELECT count(*) INTO n FROM workspace_members WHERE workspace_id = p_workspace_id;
+    IF n >= lim.max_users THEN
+      RETURN jsonb_build_object('allowed', false, 'reason', 'limit', 'limit', lim.max_users, 'used', n);
+    END IF;
+  ELSIF p_kind = 'jobs' THEN
+    SELECT count(*) INTO n FROM jobs
+      WHERE workspace_id = p_workspace_id AND created_at >= date_trunc('month', now());
+    IF n >= lim.max_jobs_per_month THEN
+      RETURN jsonb_build_object('allowed', false, 'reason', 'limit', 'limit', lim.max_jobs_per_month, 'used', n);
+    END IF;
+  END IF;
+  RETURN jsonb_build_object('allowed', true, 'used', COALESCE(n, 0));
+END $$;

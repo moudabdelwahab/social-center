@@ -6,7 +6,9 @@
   if (!root) return;
   let panel = location.hash.replace('#', '') || 'profile';
   let team = [], plan = null, accs = [], camps = [], aiProviders = [];
+  let subscription = null, monthJobs = 0, invites = [];
   try { [team, plan, accs, camps, aiProviders] = await Promise.all([DB.settings.team(), DB.settings.plan().catch(() => null), DB.accounts.list(), DB.campaigns.list(), DB.ai.providers.list().catch(() => [])]); } catch (e) { toast(e.message, { type: 'err' }); }
+  try { [subscription, monthJobs, invites] = await Promise.all([(await DB.settings.subscription().catch(() => []))[0] || null, DB.settings.monthJobs().catch(() => 0), DB.invites.list().catch(() => [])]); } catch {}
 
   const NAV = [
     ['profile', 'الحساب الشخصي', 'users'], ['workspace', 'مساحة العمل', 'building'],
@@ -37,13 +39,19 @@
         ${can('admin') ? `<button class="btn btn-primary" id="ws-save" onclick="saveWorkspace(this)">حفظ</button>` : '<div class="form-hint">تعديل مساحة العمل يتطلب صلاحية مدير أو مالك</div>'}
         <div class="form-hint mt-2">${icon('info', 12)} دورك الحالي: <b>${ROLE_NAMES[S.role]}</b></div></div>`,
       team: `<div class="card"><div class="between mb-2"><div class="card-title">${icon('users', 17)} أعضاء الفريق (${team.length})</div>
-        ${can('admin') ? `<button class="btn btn-primary btn-sm" disabled title="دعوة الأعضاء تتطلب Edge Function — قريبًا">${icon('plus', 14)} دعوة عضو (قريبًا)</button>` : ''}</div>
+        ${can('admin') ? `<button class="btn btn-primary btn-sm" onclick="openInviteForm()">${icon('plus', 14)} دعوة عضو</button>` : ''}</div>
         <div class="mini-list">${team.map(t => `
           <div class="mini-row"><div class="avatar" style="width:36px;height:36px;font-size:13px;background:${esc(t.profiles?.avatar_color || '#7d83e0')}">${esc((t.profiles?.full_name || '؟')[0])}</div>
             <div class="grow"><div class="lr-title">${esc(t.profiles?.full_name || '—')} ${t.profiles?.id === S.user.id ? '<span class="badge bg-blue">أنت</span>' : ''}</div>
             <div class="lr-sub mono">${esc(t.profiles?.email || '')}</div></div>
             <span class="badge bg-purple">${ROLE_NAMES[t.role] || t.role}</span></div>`).join('')}</div>
-        <div class="form-hint mt-1">${icon('info', 12)} دعوة أعضاء جدد ستتاح عبر Edge Function ترسل بريد دعوة آمن — قيد التطوير.</div></div>`,
+        ${invites.filter(i => i.status === 'pending').length ? `<div class="form-hint mt-2">${icon('info', 12)} دعوات معلّقة:</div>
+        <div class="mini-list">${invites.filter(i => i.status === 'pending').map(i => `
+          <div class="mini-row"><div class="grow"><div class="lr-title mono">${esc(i.email)}</div>
+            <div class="lr-sub">${ROLE_NAMES[i.role] || i.role} · تنتهي ${fmtDate(i.expires_at)}</div></div>
+            <button class="btn btn-ghost btn-xs" onclick="copyInviteLink('${i.token}', this)">نسخ الرابط</button>
+            <button class="btn btn-danger btn-xs" onclick="revokeInvite('${i.id}')">إلغاء</button></div>`).join('')}</div>` : ''}
+        <div class="form-hint mt-1">${icon('info', 12)} الدعوة تُنشئ رابطاً صالحاً 7 أيام — انسخه وشاركه مع المدعو؛ يقبله من صفحة القبول بعد تسجيل الدخول. حدّ الأعضاء من خطتك يُفرض عند القبول.</div></div>`,
       roles: `<div class="card"><div class="card-title mb-2">${icon('shield', 17)} مصفوفة الصلاحيات (تُفرض عبر RLS في قاعدة البيانات)</div>
         <div class="table-wrap" style="border:none"><table class="tbl"><thead><tr><th>الصلاحية</th><th>المالك</th><th>مدير</th><th>مشرف</th><th>محرر</th><th>مشاهد</th></tr></thead><tbody>
           ${[['إدارة الفريق والفوترة', [1, 1, 0, 0, 0]], ['ربط وفصل الحسابات', [1, 1, 1, 0, 0]], ['إنشاء وإطلاق الحملات', [1, 1, 1, 0, 0]], ['إنشاء وتعديل المحتوى', [1, 1, 1, 1, 0]], ['جدولة المنشورات', [1, 1, 1, 1, 0]], ['عرض التحليلات والتقارير', [1, 1, 1, 1, 1]]].map(([perm, cols]) => `
@@ -94,13 +102,22 @@
             <button class="btn btn-danger btn-xs" onclick="deleteProvider('${p.id}')">حذف</button></div>`).join('') || '<div class="muted small" style="padding:8px">لا مزودين بعد — أضف أول مزود لتفعيل التوليد والأتمتة.</div>'}
         </div></div>`,
       billing: `<div class="card"><div class="card-title mb-2">${icon('card', 17)} خطتك: ${esc(plan?.name || S.workspace.plan_code)}</div>
+        ${(() => {
+          const sub = subscription;
+          const expired = sub && sub.ends_at && ['trialing', 'active'].includes(sub.status) && new Date(sub.ends_at) < new Date();
+          const st = !sub ? '—' : expired ? 'منتهية' : { trialing: 'تجربة مجانية', active: 'نشطة', past_due: 'متأخرة', cancelled: 'ملغاة' }[sub.status] || sub.status;
+          const stBadge = expired || sub?.status === 'past_due' || sub?.status === 'cancelled' ? 'bg-red' : 'bg-green';
+          return `<div class="between mb-2"><span class="badge ${stBadge}">${st}</span>
+            <span class="muted small">${sub?.ends_at ? 'تنتهي ' + fmtDate(sub.ends_at) : sub?.status === 'active' ? 'بلا تاريخ انتهاء' : ''}</span></div>`;
+        })()}
         <div class="kv-grid" style="grid-template-columns:1fr 1fr">
           <div class="kv"><span class="k">الحسابات</span><span class="v num">${accs.length} / ${plan?.max_accounts ?? '—'}</span></div>
           <div class="kv"><span class="k">الحملات</span><span class="v num">${camps.length} / ${plan?.max_campaigns ?? '—'}</span></div>
           <div class="kv"><span class="k">أعضاء الفريق</span><span class="v num">${team.length} / ${plan?.max_users ?? '—'}</span></div>
-          <div class="kv"><span class="k">عمليات الشهر</span><span class="v num">— / ${plan ? fmtNum(plan.max_jobs_per_month) : '—'}</span></div>
+          <div class="kv"><span class="k">عمليات الشهر</span><span class="v num">${fmtNum(monthJobs)} / ${plan ? fmtNum(plan.max_jobs_per_month) : '—'}</span></div>
         </div>
-        <div class="form-hint mt-2">${icon('info', 12)} الترقية والفوترة ستُربط ببوابة دفع — قريبًا. الحدود تُقرأ من قاعدة البيانات وليست ثابتة في الكود.</div></div>`
+        <div class="form-hint mt-2">${icon('info', 12)} التفعيل والترقية يدويان حالياً — راسل الدعم وسيتم تفعيل خطتك خلال يوم عمل. الحدود تُفرض من الخادم وليست ثابتة في الكود.</div>
+        <div class="mt-2"><a class="btn btn-primary" href="mailto:support@mad3oom.com?subject=${encodeURIComponent('تفعيل / ترقية خطة — ' + (S.workspace.name || ''))}">تواصل للتفعيل أو الترقية</a></div></div>`
     };
   }
 
@@ -237,6 +254,58 @@
         aiProviders = await DB.ai.providers.list().catch(() => aiProviders);
         toast('تم حذف المزود', { type: 'ok' }); render();
       } catch (e) { toast(e.message, { type: 'err' }); }
+    }
+  });
+  /* دعوات الفريق — رابط صالح 7 أيام يُنسخ ويُشارك يدوياً (بلا إرسال
+     بريد بعد — لا مزود بريد في المرحلة 1). القبول من صفحة
+     accept-invite.html بعد تسجيل الدخول. */
+  const inviteLink = (token) => `${location.origin}/pages/accept-invite.html?token=${token}`;
+  window.openInviteForm = () => {
+    const m = openModal({
+      title: 'دعوة عضو للفريق', size: 'sm',
+      body: `
+        <div class="field"><label>البريد الإلكتروني <span class="req">*</span></label>
+          <input class="input mono" id="iv-email" dir="ltr" placeholder="name@example.com"></div>
+        <div class="field"><label>الدور</label>
+          <select class="input" id="iv-role">
+            <option value="viewer">مشاهد</option><option value="editor">محرر</option>
+            <option value="manager">مشرف حملات</option><option value="admin">مدير</option>
+          </select>
+          <div class="form-hint">دور المالك لا يُدعى — نقل الملكية إجراء منفصل.</div></div>`,
+      actions: `<button class="btn btn-primary" id="iv-save">إنشاء الدعوة</button><button class="btn btn-ghost" id="iv-cancel">إلغاء</button>`
+    });
+    m.el.querySelector('#iv-cancel').onclick = m.close;
+    m.el.querySelector('#iv-save').onclick = async () => {
+      const email = m.el.querySelector('#iv-email').value.trim();
+      const role = m.el.querySelector('#iv-role').value;
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast('أدخل بريداً إلكترونياً صحيحاً', { type: 'warn' });
+      const done = btnBusy(m.el.querySelector('#iv-save'));
+      try {
+        await DB.checkPlanLimit('users');
+        const row = await DB.invites.create({ email, role });
+        invites = await DB.invites.list().catch(() => invites);
+        DB.audit('member_invited', 'workspace_invite', row.id);
+        m.close(); render();
+        openModal({
+          title: 'تم إنشاء الدعوة', sub: 'انسخ الرابط وشاركه مع المدعو — صالح 7 أيام', size: 'sm',
+          body: `<div class="field"><input class="input mono" dir="ltr" readonly value="${esc(inviteLink(row.token))}"></div>`,
+          actions: `<button class="btn btn-primary" id="iv-copy">نسخ الرابط</button>`
+        }).el.querySelector('#iv-copy').onclick = function () {
+          navigator.clipboard?.writeText(inviteLink(row.token)).then(() => toast('تم نسخ رابط الدعوة', { type: 'ok' }));
+          this.closest('.modal-back')?.remove(); document.body.style.overflow = '';
+        };
+      } catch (e) { toast(e.message, { type: 'err' }); }
+      done();
+    };
+  };
+  window.copyInviteLink = (token, btn) => {
+    navigator.clipboard?.writeText(inviteLink(token)).then(() => toast('تم نسخ رابط الدعوة', { type: 'ok' }));
+  };
+  window.revokeInvite = (id) => confirmDialog({
+    message: 'إلغاء هذه الدعوة؟ لن يستطيع المدعو استخدام رابطها بعد الآن.', confirmText: 'إلغاء الدعوة',
+    onConfirm: async () => {
+      try { await DB.invites.revoke(id); invites = await DB.invites.list().catch(() => invites); toast('تم إلغاء الدعوة', { type: 'ok' }); render(); }
+      catch (e) { toast(e.message, { type: 'err' }); }
     }
   });
   window.sendReset = async (btn) => {
