@@ -20,11 +20,23 @@ import { AiProviderError, generatePostText } from '../_shared/ai.ts';
 
 type SaveProviderBody = {
   provider_id?: unknown;
+  workspace_id?: unknown;
   name?: unknown;
   base_url?: unknown;
   model?: unknown;
   api_key?: unknown;
 };
+
+/** عضوية المتصل في مساحة العمل بدور يسمح بإدارة المزودين. */
+async function canManageProvider(
+  admin: ReturnType<typeof adminClient>,
+  userId: string,
+  workspaceId: string,
+): Promise<boolean> {
+  const { data } = await admin.from('workspace_members').select('role')
+    .eq('workspace_id', workspaceId).eq('user_id', userId).maybeSingle();
+  return !!data && ['owner', 'admin', 'manager'].includes(String((data as { role: unknown }).role));
+}
 
 async function saveProvider(
   admin: ReturnType<typeof adminClient>,
@@ -37,6 +49,10 @@ async function saveProvider(
   const model = String(body.model ?? '').trim();
   const apiKey = String(body.api_key ?? '').trim();
   const providerId = body.provider_id ? String(body.provider_id) : '';
+  const workspaceId = String(body.workspace_id ?? '').trim();
+  if (!workspaceId || !(await canManageProvider(admin, userId, workspaceId))) {
+    return json(req, { error: 'forbidden', message: 'مساحة العمل غير صالحة أو بلا صلاحية إدارة' }, 403);
+  }
   if (!name || !baseUrl || !model) {
     return json(req, { error: 'provider_fields_required', message: 'الاسم والرابط والموديل مطلوبة' }, 400);
   }
@@ -54,13 +70,13 @@ async function saveProvider(
   let row: Record<string, unknown> | null = null;
   if (providerId) {
     const { data, error } = await admin.from('ai_providers').update(patch)
-      .eq('id', providerId).eq('user_id', userId)
+      .eq('id', providerId).eq('workspace_id', workspaceId)
       .select('id,name,base_url,model,is_active,created_at').single();
     if (error || !data) return json(req, { error: 'provider_not_found' }, 404);
     row = data;
   } else {
     const { data, error } = await admin.from('ai_providers').insert({
-      user_id: userId, is_active: true, ...patch,
+      user_id: userId, workspace_id: workspaceId, is_active: true, ...patch,
     }).select('id,name,base_url,model,is_active,created_at').single();
     if (error || !data) return json(req, { error: 'provider_save_failed' }, 500);
     row = data;
@@ -95,13 +111,18 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  // توليد نص منشور.
+  // توليد نص منشور — المزود مساحي: تحقق من عضوية المتصل أولاً.
   const topic = String(body.topic ?? '').trim();
   if (!topic) return json(req, { error: 'topic_required', message: 'اكتب موضوع المنشور أولاً' }, 400);
+  const workspaceId = String(body.workspace_id ?? '').trim();
+  if (!workspaceId) return json(req, { error: 'workspace_required', message: 'مساحة العمل مطلوبة' }, 400);
+  const { data: member } = await admin.from('workspace_members').select('role')
+    .eq('workspace_id', workspaceId).eq('user_id', user.id).maybeSingle();
+  if (!member) return json(req, { error: 'forbidden', message: 'لست عضواً في مساحة العمل' }, 403);
   const language = body.language === 'en' ? 'en' : 'ar';
   const platform = body.platform === 'instagram' ? 'instagram' : 'meta';
   try {
-    const out = await generatePostText(admin, user.id, {
+    const out = await generatePostText(admin, workspaceId, {
       topic,
       tone: String(body.tone ?? ''),
       platform,

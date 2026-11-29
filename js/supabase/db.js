@@ -52,54 +52,65 @@ const DB = {
     runWorker: () => DB.invoke('meta-worker', {}),
   },
 
-  /* ---------- الذكاء الاصطناعي: المزودون + القواعد ---------- */
+  /* ---------- الذكاء الاصطناعي: المزودون + القواعد (مساحية) ---------- */
   ai: {
     providers: {
       /* القائمة بلا api_key_enc عمداً — المفتاح المشفر لا يغادر الخادم. */
-      list: () => q(sb.from('ai_providers').select('id,name,base_url,model,is_active,created_at').eq('user_id', S.user.id).order('created_at', { ascending: false }), 'ai.providers'),
+      list: () => q(sb.from('ai_providers').select('id,name,base_url,model,is_active,created_at').eq('workspace_id', S.workspace.id).order('created_at', { ascending: false }), 'ai.providers'),
       /* الحفظ عبر meta-ai-generate (op: save_provider) لأن التشفير
          يتم على الخادم بمفتاح لا يملكه المتصفح. */
-      save: (d) => DB.invoke('meta-ai-generate', { op: 'save_provider', ...d }),
-      update: (id, patch) => q(sb.from('ai_providers').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id), 'ai.provider.update'),
-      remove: (id) => q(sb.from('ai_providers').delete().eq('id', id), 'ai.provider.remove'),
+      save: (d) => DB.invoke('meta-ai-generate', { op: 'save_provider', workspace_id: S.workspace.id, ...d }),
+      update: (id, patch) => q(sb.from('ai_providers').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id).eq('workspace_id', S.workspace.id), 'ai.provider.update'),
+      remove: (id) => q(sb.from('ai_providers').delete().eq('id', id).eq('workspace_id', S.workspace.id), 'ai.provider.remove'),
     },
     rules: {
-      list: () => q(sb.from('automation_rules').select('*, ai_providers(name,model)').eq('user_id', S.user.id).order('created_at', { ascending: false }), 'ai.rules'),
+      list: () => q(sb.from('automation_rules').select('*, ai_providers(name,model)').eq('workspace_id', S.workspace.id).order('created_at', { ascending: false }), 'ai.rules'),
       create: (d) => q(sb.from('automation_rules').insert({ user_id: S.user.id, workspace_id: S.workspace.id, ...d }).select().single(), 'ai.rule.create'),
-      update: (id, patch) => q(sb.from('automation_rules').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id), 'ai.rule.update'),
-      remove: (id) => q(sb.from('automation_rules').delete().eq('id', id), 'ai.rule.remove'),
+      update: (id, patch) => q(sb.from('automation_rules').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id).eq('workspace_id', S.workspace.id), 'ai.rule.update'),
+      remove: (id) => q(sb.from('automation_rules').delete().eq('id', id).eq('workspace_id', S.workspace.id), 'ai.rule.remove'),
     },
     /** توليد نص بوست عبر meta-ai-generate. */
-    generate: (input) => DB.invoke('meta-ai-generate', input),
+    generate: (input) => DB.invoke('meta-ai-generate', { workspace_id: S.workspace.id, ...input }),
     /** تشغيل قاعدة الآن: مهمة ai_generate_post فورية (ينفذها الـWorker). */
     runRuleNow: (ruleId) => DB.jobs.create({ action: 'ai_generate_post', payload: { rule_id: ruleId }, run_at: new Date().toISOString() }),
   },
 
-  /* ---------- الجداول المتكررة اليدوية ---------- */
+  /* ---------- الجداول المتكررة اليدوية (مساحية) ---------- */
   recurring: {
-    list: () => q(sb.from('recurring_post_schedules').select('*, posts(content, scheduled_at, image_url)').eq('user_id', S.user.id).order('created_at', { ascending: false }), 'recurring.list'),
+    list: () => q(sb.from('recurring_post_schedules').select('*, posts(content, scheduled_at, image_url)').eq('workspace_id', S.workspace.id).order('created_at', { ascending: false }), 'recurring.list'),
     create: (d) => q(sb.from('recurring_post_schedules').insert({ user_id: S.user.id, workspace_id: S.workspace.id, ...d }).select().single(), 'recurring.create'),
-    update: (id, patch) => q(sb.from('recurring_post_schedules').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id), 'recurring.update'),
-    remove: (id) => q(sb.from('recurring_post_schedules').delete().eq('id', id), 'recurring.remove'),
+    update: (id, patch) => q(sb.from('recurring_post_schedules').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id).eq('workspace_id', S.workspace.id), 'recurring.update'),
+    remove: (id) => q(sb.from('recurring_post_schedules').delete().eq('id', id).eq('workspace_id', S.workspace.id), 'recurring.remove'),
     /** إيقاف كل جداول بوست (عند إلغاء جدولته أو تحويلها لمرة واحدة). */
-    deactivateForPost: (postId) => q(sb.from('recurring_post_schedules').update({ active: false }).eq('post_id', postId).eq('active', true), 'recurring.deactivatePost'),
+    deactivateForPost: (postId) => q(sb.from('recurring_post_schedules').update({ active: false }).eq('post_id', postId).eq('workspace_id', S.workspace.id).eq('active', true), 'recurring.deactivatePost'),
   },
 
-  /* ---------- حدود الخطة (كانت تُعرض فقط بلا إنفاذ) ---------- */
+  /* ---------- الدعوات: إنشاء/قبول عبر جدول workspace_invites ---------- */
+  invites: {
+    list: () => q(sb.from('workspace_invites').select('*').eq('workspace_id', S.workspace.id).order('created_at', { ascending: false }), 'invites.list'),
+    create: (d) => q(sb.from('workspace_invites').insert({ workspace_id: S.workspace.id, workspace_name: S.workspace.name, email: String(d.email).toLowerCase(), role: d.role, invited_by: S.user.id }).select().single(), 'invites.create'),
+    revoke: (id) => q(sb.from('workspace_invites').update({ status: 'revoked' }).eq('id', id), 'invites.revoke'),
+    getByToken: (token) => q(sb.from('workspace_invites').select('*').eq('token', token).maybeSingle(), 'invites.token'),
+    /** القبول: إدراج العضو (سياسة p_wm_ins تتحقق من الدعوة السارية
+        والبريد والدور) ثم ختم الدعوة كمقبولة. */
+    accept: async (invite) => {
+      await q(sb.from('workspace_members').insert({ workspace_id: invite.workspace_id, user_id: S.user.id, role: invite.role }), 'invites.accept.member');
+      await q(sb.from('workspace_invites').update({ status: 'accepted' }).eq('id', invite.id), 'invites.accept.mark');
+    },
+  },
+
+  /* ---------- حدود الخطة: الفحص من الخادم (RPC) لا من العميل ---------- */
   async checkPlanLimit(kind) {
-    const plan = await this.settings.plan().catch(() => null);
-    if (!plan) return; // بلا خطة محملة لا نفرض حداً — ولا نمنع الاستخدام
-    if (kind === 'accounts') {
-      const n = await this.accounts.list().then((r) => r.length);
-      if (n >= (plan.max_accounts ?? Infinity)) throw new Error(`وصلتَ لحد الخطة (${plan.max_accounts} حسابات) — رقِّ خطتك لإضافة المزيد`);
-    }
-    if (kind === 'campaigns') {
-      const n = await this.campaigns.list().then((r) => r.length);
-      if (n >= (plan.max_campaigns ?? Infinity)) throw new Error(`وصلتَ لحد الخطة (${plan.max_campaigns} حملات) — رقِّ خطتك لإضافة المزيد`);
-    }
-    if (kind === 'users') {
-      const team = await this.settings.team().catch(() => []);
-      if (team.length >= (plan.max_users ?? Infinity)) throw new Error(`وصلتَ لحد الخطة (${plan.max_users} أعضاء) — رقِّ خطتك لدعوة المزيد`);
+    const { data, error } = await sb.rpc('check_plan_limit', { p_workspace_id: S.workspace.id, p_kind: kind });
+    if (error) { console.error('[SCC:db] check_plan_limit', error); throw new Error('تعذّر التحقق من حدود الخطة — حاول مرة أخرى'); }
+    if (data && data.allowed === false) {
+      if (data.reason === 'subscription_expired') throw new Error('اشتراك مساحة العمل منتهٍ — تواصل مع الدعم على support@mad3oom.com لتفعيل خطتك');
+      if (data.reason === 'forbidden') throw new Error('لا تملك صلاحية تنفيذ هذه العملية');
+      if (data.reason === 'limit') {
+        const names = { accounts: 'الحسابات', campaigns: 'الحملات', users: 'أعضاء الفريق', jobs: 'عمليات هذا الشهر' };
+        throw new Error(`وصلتَ لحد ${names[kind] || 'الخطة'} (${data.limit}) — رقِّ خطتك للمتابعة`);
+      }
+      throw new Error('تجاوزت حد الخطة');
     }
   },
 
@@ -204,8 +215,8 @@ const DB = {
       if (f.campaignId) s2 = s2.eq('campaign_id', f.campaignId);
       return q(s2, 'jobs');
     },
-    create: (d) => q(sb.from('jobs').insert({ workspace_id: S.workspace.id, ...d }).select().single(), 'jobs.create'),
-    bulkCreate: (rows) => q(sb.from('jobs').insert(rows.map(r => ({ workspace_id: S.workspace.id, ...r }))), 'jobs.bulk'),
+    create: async (d) => { await DB.checkPlanLimit('jobs'); return q(sb.from('jobs').insert({ workspace_id: S.workspace.id, ...d }).select().single(), 'jobs.create'); },
+    bulkCreate: async (rows) => { await DB.checkPlanLimit('jobs'); return q(sb.from('jobs').insert(rows.map(r => ({ workspace_id: S.workspace.id, ...r }))), 'jobs.bulk'); },
     update: (id, patch) => q(sb.from('jobs').update(patch).eq('id', id), 'jobs.update'),
     /** إلغاء مهام النشر المعلقة لبوست (إلغاء جدولة واحدة دون المساس بالباقي). */
     cancelForPost: (postId) => q(sb.from('jobs').update({ status: 'cancelled' }).eq('post_id', postId).in('status', ['pending', 'retrying']), 'jobs.cancelPost'),
@@ -249,7 +260,17 @@ const DB = {
     team: () => q(sb.from('workspace_members').select('role, created_at, profiles(id,full_name,email)').eq('workspace_id', S.workspace.id), 'team'),
     saveProfile: (patch) => q(sb.from('profiles').update(patch).eq('id', S.user.id), 'profile.save'),
     saveWorkspace: (patch) => q(sb.from('workspaces').update(patch).eq('id', S.workspace.id), 'ws.save'),
-    plan: () => q(sb.from('plans').select('*').eq('code', S.workspace.plan_code).single(), 'plan')
+    plan: () => q(sb.from('plans').select('*').eq('code', S.workspace.plan_code).single(), 'plan'),
+    /** أحدث اشتراك للمساحة (تجربة/نشط/منتهٍ) — لعرض الحالة في الفوترة. */
+    subscription: () => q(sb.from('subscriptions').select('*').eq('workspace_id', S.workspace.id).order('created_at', { ascending: false }).limit(1), 'subscription'),
+    /** عدد عمليات الشهر الحالي (للعرض بجانب حد الخطة). */
+    monthJobs: async () => {
+      const start = new Date(); start.setDate(1); start.setHours(0, 0, 0, 0);
+      const { count, error } = await sb.from('jobs').select('id', { count: 'exact', head: true })
+        .eq('workspace_id', S.workspace.id).gte('created_at', start.toISOString());
+      if (error) { console.error('[SCC:db] monthJobs', error); return 0; }
+      return count ?? 0;
+    },
   },
 
   /* ---------- Automation ---------- */

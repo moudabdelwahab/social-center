@@ -3,12 +3,347 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>مركز القيادة الاجتماعي</title>
-<meta http-equiv="refresh" content="0; url=pages/login.html">
-<style>body{font-family:Tahoma;background:#0d0e12;color:#e4e6eb;display:flex;min-height:100vh;align-items:center;justify-content:center;flex-direction:column;gap:14px}a{color:#7d83e0}</style>
+<title>مدعوم — منصة إدارة السوشيال ميديا | جدولة ونشر وأتمتة بالذكاء الاصطناعي</title>
+<meta name="description" content="مدعوم — منصة عربية لإدارة حسابات فيسبوك وإنستجرام: جدولة، نشر متكرر، كتابة بالذكاء الاصطناعي مع أي نموذج أو Agent، ومساحات عمل لفريقك. جرّب 14 يوماً مجاناً.">
+<style>
+:root{
+  --bg:#071120; --bg2:#0a1a30; --card:#0d2138; --card2:#10294a;
+  --line:rgba(120,170,255,.16); --text:#eaf2ff; --muted:#9db4d4;
+  --blue:#2563eb; --blue2:#3b82f6; --cyan:#38bdf8; --grad:linear-gradient(135deg,#2563eb,#38bdf8);
+  --green:#22c55e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{font-family:Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.8;overflow-x:hidden}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:1140px;margin:0 auto;padding:0 20px}
+.mono{font-family:ui-monospace,Consolas,monospace}
+/* ---------- nav ---------- */
+nav{position:sticky;top:0;z-index:50;background:rgba(7,17,32,.85);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.nav-in{display:flex;align-items:center;gap:28px;height:64px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:bold;font-size:19px}
+.brand-mark{width:38px;height:38px;border-radius:11px;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:20px;color:#fff;box-shadow:0 6px 18px rgba(37,99,235,.45)}
+.brand small{display:block;font-size:11px;color:var(--muted);font-weight:normal;line-height:1.2}
+.nav-links{display:flex;gap:22px;margin-inline-start:8px}
+.nav-links a{color:var(--muted);font-size:14px}
+.nav-links a:hover{color:#fff}
+.nav-cta{margin-inline-start:auto;display:flex;gap:10px}
+.btn{display:inline-block;padding:10px 20px;border-radius:10px;font-size:15px;font-weight:bold;border:1px solid transparent;cursor:pointer;transition:.15s}
+.btn-pri{background:var(--grad);color:#fff;box-shadow:0 8px 22px rgba(37,99,235,.4)}
+.btn-pri:hover{filter:brightness(1.12)}
+.btn-ghost{border-color:var(--line);color:var(--text);background:rgba(255,255,255,.03)}
+.btn-ghost:hover{border-color:var(--blue2)}
+/* ---------- hero ---------- */
+.hero{position:relative;padding:84px 0 60px;background:radial-gradient(900px 480px at 70% -10%,rgba(37,99,235,.35),transparent 60%),radial-gradient(700px 420px at 15% 110%,rgba(56,189,248,.18),transparent 60%)}
+.hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:48px;align-items:center}
+.badge{display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border:1px solid var(--line);border-radius:999px;font-size:13px;color:var(--cyan);background:rgba(56,189,248,.08)}
+.badge .dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px rgba(34,197,94,.2)}
+.hero h1{font-size:44px;line-height:1.35;margin:20px 0 14px}
+.hero h1 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero p.lead{color:var(--muted);font-size:18px;max-width:560px}
+.hero-cta{display:flex;gap:12px;margin-top:28px;flex-wrap:wrap}
+.hero-note{margin-top:14px;font-size:13px;color:var(--muted)}
+.social-proof{display:flex;align-items:center;gap:14px;margin-top:26px;color:var(--muted);font-size:14px}
+.social-proof .logos{display:flex;gap:10px}
+.logo-chip{display:flex;align-items:center;gap:7px;padding:7px 13px;border:1px solid var(--line);border-radius:999px;background:rgba(255,255,255,.03);font-size:13px;color:var(--text)}
+.logo-chip svg{width:18px;height:18px;flex:none}
+/* dashboard mock */
+.mock{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:0 30px 60px rgba(0,0,0,.45)}
+.mock-bar{display:flex;gap:6px;margin-bottom:14px}
+.mock-bar i{width:11px;height:11px;border-radius:50%;background:#334155}
+.mock-bar i:first-child{background:#f87171}.mock-bar i:nth-child(2){background:#fbbf24}.mock-bar i:nth-child(3){background:#22c55e}
+.mock-row{display:flex;gap:10px;margin-bottom:10px}
+.mock-stat{flex:1;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.mock-stat b{font-size:20px;display:block;line-height:1.3}
+.mock-stat span{font-size:12px;color:var(--muted)}
+.mock-post{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.mock-post .t{font-weight:bold;font-size:14px}
+.mock-post .s{font-size:12px;color:var(--muted)}
+.mock-tag{display:inline-block;margin-top:8px;font-size:12px;padding:3px 10px;border-radius:999px;background:rgba(34,197,94,.15);color:#4ade80}
+.mock-tag.blue{background:rgba(59,130,246,.18);color:#93c5fd}
+/* ---------- sections ---------- */
+section{padding:72px 0}
+.sec-head{text-align:center;max-width:640px;margin:0 auto 44px}
+.sec-head h2{font-size:30px;margin-bottom:10px}
+.sec-head p{color:var(--muted)}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px}
+.card h3{font-size:18px;margin:12px 0 6px}
+.card p{color:var(--muted);font-size:15px}
+.f-ic{width:46px;height:46px;border-radius:13px;background:rgba(37,99,235,.16);border:1px solid rgba(59,130,246,.3);display:flex;align-items:center;justify-content:center;font-size:22px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;counter-reset:st}
+.step{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px;position:relative}
+.step::before{counter-increment:st;content:counter(st,arabic-indic);position:absolute;top:18px;inset-inline-start:22px;width:34px;height:34px;border-radius:50%;background:var(--grad);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:bold}
+.step h3{margin-top:44px;font-size:18px}
+.step p{color:var(--muted);font-size:15px}
+/* ---------- pricing ---------- */
+.plans{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.plan{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:26px 22px;display:flex;flex-direction:column}
+.plan.hot{border-color:var(--blue2);box-shadow:0 0 0 1px var(--blue2),0 20px 40px rgba(37,99,235,.25);position:relative}
+.plan .tag{position:absolute;top:-13px;inset-inline-start:50%;transform:translateX(50%);background:var(--grad);color:#fff;font-size:12px;font-weight:bold;padding:4px 14px;border-radius:999px;white-space:nowrap}
+.plan h3{font-size:19px}
+.plan .limits{list-style:none;margin:16px 0;flex:1}
+.plan .limits li{padding:7px 0;border-bottom:1px dashed rgba(120,170,255,.14);font-size:14px;color:var(--muted)}
+.plan .limits li b{color:var(--text)}
+.plan .price{font-size:15px;color:var(--muted);margin-bottom:14px}
+.plan .price b{color:var(--cyan);font-size:16px}
+.plan .btn{width:100%;text-align:center}
+/* ---------- faq ---------- */
+.faq{max-width:760px;margin:0 auto}
+.faq details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 20px;margin-bottom:12px}
+.faq summary{cursor:pointer;font-weight:bold;font-size:16px;list-style:none}
+.faq summary::-webkit-details-marker{display:none}
+.faq p{color:var(--muted);margin-top:10px;font-size:15px}
+/* ---------- cta + footer ---------- */
+.cta-band{background:var(--grad);border-radius:20px;padding:44px 32px;text-align:center}
+.cta-band h2{font-size:28px;margin-bottom:8px}
+.cta-band p{opacity:.9;margin-bottom:22px}
+.cta-band .btn{background:#fff;color:#1d4ed8;box-shadow:0 10px 24px rgba(0,0,0,.25)}
+footer{border-top:1px solid var(--line);padding:36px 0 28px;color:var(--muted);font-size:14px}
+.foot-grid{display:flex;gap:40px;flex-wrap:wrap;justify-content:space-between}
+.foot-grid a{color:var(--muted)}
+.foot-grid a:hover{color:#fff}
+.foot-grid h4{color:var(--text);margin-bottom:10px;font-size:15px}
+@media (max-width:900px){
+  .hero-grid{grid-template-columns:1fr}
+  .hero h1{font-size:32px}
+  .grid3,.steps{grid-template-columns:1fr}
+  .plans{grid-template-columns:repeat(2,1fr)}
+  .nav-links{display:none}
+}
+@media (max-width:560px){.plans{grid-template-columns:1fr}.grid2{grid-template-columns:1fr}}
+</style>
 </head>
 <body>
-<p>جارٍ فتح مركز القيادة…</p>
-<p><a href="pages/login.html">اضغط هنا إذا لم يتم التحويل تلقائيًا</a></p>
+<nav>
+  <div class="wrap nav-in">
+    <a class="brand" href="#"><span class="brand-mark">م</span><span>مدعوم<small>مركز القيادة الاجتماعي</small></span></a>
+    <div class="nav-links">
+      <a href="#features">المميزات</a>
+      <a href="#how">كيف تبدأ</a>
+      <a href="#pricing">الخطط</a>
+      <a href="#faq">الأسئلة الشائعة</a>
+    </div>
+    <div class="nav-cta">
+      <a class="btn btn-ghost" href="pages/login.html">تسجيل الدخول</a>
+      <a class="btn btn-pri" href="pages/signup.html">ابدأ مجاناً</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <span class="badge"><span class="dot"></span> منصة عربية لإدارة السوشيال ميديا</span>
+      <h1>كل حساباتك الاجتماعية<br>في مكان واحد — <span>وتنشر لوحدها</span></h1>
+      <p class="lead">اربط صفحات فيسبوك وإنستجرام، جدوِل بوستاتك، واترك الأتمتة والذكاء الاصطناعي يتولّيان النشر — مع أي نموذج أو Agent تختاره.</p>
+      <div class="hero-cta">
+        <a class="btn btn-pri" href="pages/signup.html">ابدأ تجربتك المجانية</a>
+        <a class="btn btn-ghost" href="#pricing">اطّلع على الخطط</a>
+      </div>
+      <p class="hero-note">14 يوماً مجاناً على خطة المبتدئة — بلا بطاقة بنكية، والتفعيل بعدها يدوي عبر الدعم.</p>
+      <div class="social-proof">
+        <span>يعمل مع:</span>
+        <span class="logos">
+          <span class="logo-chip">
+            <svg viewBox="0 0 24 24" fill="#1877F2" aria-label="فيسبوك"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
+            فيسبوك
+          </span>
+          <span class="logo-chip">
+            <svg viewBox="0 0 24 24" aria-label="إنستجرام"><defs><linearGradient id="ig" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#feda75"/><stop offset=".5" stop-color="#d62976"/><stop offset="1" stop-color="#4f5bd5"/></linearGradient></defs><rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="none" stroke="url(#ig)" stroke-width="2"/><circle cx="12" cy="12" r="4.6" fill="none" stroke="url(#ig)" stroke-width="2"/><circle cx="17.4" cy="6.6" r="1.5" fill="url(#ig)"/></svg>
+            إنستجرام
+          </span>
+        </span>
+      </div>
+    </div>
+    <div class="mock" aria-hidden="true">
+      <div class="mock-bar"><i></i><i></i><i></i></div>
+      <div class="mock-row">
+        <div class="mock-stat"><b>2</b><span>حسابات متصلة</span></div>
+        <div class="mock-stat"><b>12</b><span>بوستات مجدولة</span></div>
+        <div class="mock-stat"><b>98%</b><span>نجاح النشر</span></div>
+      </div>
+      <div class="mock-post">
+        <div class="t">عرض نهاية الأسبوع — خصم 20%</div>
+        <div class="s">فيسبوك · يُنشر اليوم 18:00 · تلقائياً</div>
+        <span class="mock-tag">مجدول</span>
+      </div>
+      <div class="mock-post" style="margin-top:10px">
+        <div class="t">بوست مولّد بالذكاء الاصطناعي</div>
+        <div class="s">قاعدة «كل يوم 09:00» · مسودة للمراجعة</div>
+        <span class="mock-tag blue">أتمتة AI</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>كل ما تحتاجه لإدارة حضورك — في لوحة واحدة</h2>
+      <p>من الربط إلى النشر التلقائي، بلا أدوات متناثرة ولا نسخ ولصق يومي.</p>
+    </div>
+    <div class="grid3">
+      <div class="card"><div class="f-ic">🔗</div><h3>ربط الحسابات</h3><p>اربط صفحات فيسبوك وحسابات إنستجرام للأعمال عبر Meta OAuth الآمن، مع مزامنة المتابعين والتفاعل تلقائياً.</p></div>
+      <div class="card"><div class="f-ic">🗓️</div><h3>الجدولة الذكية</h3><p>جدوِل بوستاً واحداً أو دفعة كاملة — كل بوست بوقته، مع توزيع تلقائي للأوقات بفاصل تختاره.</p></div>
+      <div class="card"><div class="f-ic">🔁</div><h3>النشر المتكرر</h3><p>اكتب البوست مرة واحدة وحدد الأيام والوقت والنهاية — وسيُنشر تلقائياً في موعده كل مرة، بلا تدخل منك.</p></div>
+      <div class="card"><div class="f-ic">✨</div><h3>الكتابة بالذكاء الاصطناعي</h3><p>ولّد نصوص بوستات عربية جاهزة من موضوع ونبرة تختارهما، واحفظها مسودة للمراجعة أو انشرها تلقائياً.</p></div>
+      <div class="card"><div class="f-ic">🤖</div><h3>أي نموذج أو Agent</h3><p>اربط أي Gateway متوافق مع OpenAI — Vercel أو Cloudflare أو OpenRouter أو خادم خاص — وأي موديل تفضّله.</p></div>
+      <div class="card"><div class="f-ic">👥</div><h3>مساحات عمل وفريق</h3><p>مساحة لكل نشاط، وأدوار واضحة (مالك، مدير، مشرف، محرر، مشاهد)، ودعوات فريق بروابط آمنة.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="how" style="background:var(--bg2)">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>ابدأ في ثلاث خطوات</h2>
+      <p>من التسجيل إلى أول بوست منشور تلقائياً — في دقائق.</p>
+    </div>
+    <div class="steps">
+      <div class="step"><h3>أنشئ حسابك</h3><p>سجّل ببريدك واحصل على مساحة عمل خاصة بك مع تجربة مجانية 14 يوماً على خطة المبتدئة.</p></div>
+      <div class="step"><h3>اربط صفحاتك</h3><p>اربط صفحات فيسبوك وإنستجرام عبر Meta في خطوة واحدة آمنة — بلا مشاركة كلمات مرور.</p></div>
+      <div class="step"><h3>جدوِل وانشر تلقائياً</h3><p>اكتب بوستاتك أو ولّدها بالذكاء الاصطناعي، حدد الأوقات، واترك المنصة تنشر عنك.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="pricing">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>خطط تنمو معك</h2>
+      <p>كل الخطط تشمل الربط والجدولة والنشر المتكرر والذكاء الاصطناعي. الأسعار تُحدَّد عند التواصل — والتفعيل يدوي عبر الدعم.</p>
+    </div>
+    <div class="plans">
+      <div class="plan">
+        <h3>المبتدئة</h3>
+        <ul class="limits">
+          <li><b>10</b> حسابات</li>
+          <li><b>5</b> حملات</li>
+          <li><b>2</b> أعضاء فريق</li>
+          <li><b>1,000</b> عملية / شهر</li>
+          <li><b>1</b> مساحة عمل</li>
+        </ul>
+        <p class="price"><b>السعر يُحدَّد عند التواصل</b><br>تفعيل يدوي · تجربة 14 يوماً مجاناً</p>
+        <a class="btn btn-ghost" href="pages/signup.html">ابدأ مجاناً</a>
+      </div>
+      <div class="plan hot">
+        <span class="tag">الأكثر شيوعاً</span>
+        <h3>الاحترافية</h3>
+        <ul class="limits">
+          <li><b>100</b> حسابات</li>
+          <li><b>50</b> حملة</li>
+          <li><b>10</b> أعضاء فريق</li>
+          <li><b>20,000</b> عملية / شهر</li>
+          <li><b>3</b> مساحات عمل</li>
+        </ul>
+        <p class="price"><b>السعر يُحدَّد عند التواصل</b><br>تفعيل يدوي عبر الدعم</p>
+        <a class="btn btn-pri" href="mailto:support@mad3oom.com?subject=%D8%AA%D9%81%D8%B9%D9%8A%D9%84%20%D8%AE%D8%B7%D8%A9%20%D8%A7%D9%84%D8%A7%D8%AD%D8%AA%D8%B1%D8%A7%D9%81%D9%8A%D8%A9">تواصل للتفعيل</a>
+      </div>
+      <div class="plan">
+        <h3>الأعمال</h3>
+        <ul class="limits">
+          <li><b>1,000</b> حساب</li>
+          <li><b>300</b> حملة</li>
+          <li><b>50</b> عضو فريق</li>
+          <li><b>200,000</b> عملية / شهر</li>
+          <li><b>10</b> مساحات عمل</li>
+        </ul>
+        <p class="price"><b>السعر يُحدَّد عند التواصل</b><br>تفعيل يدوي عبر الدعم</p>
+        <a class="btn btn-ghost" href="mailto:support@mad3oom.com?subject=%D8%AA%D9%81%D8%B9%D9%8A%D9%84%20%D8%AE%D8%B7%D8%A9%20%D8%A7%D9%84%D8%A3%D8%B9%D9%85%D8%A7%D9%84">تواصل للتفعيل</a>
+      </div>
+      <div class="plan">
+        <h3>المؤسسات</h3>
+        <ul class="limits">
+          <li><b>100,000</b> حساب</li>
+          <li><b>10,000</b> حملة</li>
+          <li><b>1,000</b> عضو فريق</li>
+          <li><b>10,000,000</b> عملية / شهر</li>
+          <li><b>100</b> مساحة عمل</li>
+        </ul>
+        <p class="price"><b>السعر يُحدَّد عند التواصل</b><br>تفعيل يدوي عبر الدعم</p>
+        <a class="btn btn-ghost" href="mailto:support@mad3oom.com?subject=%D8%AA%D9%81%D8%B9%D9%8A%D9%84%20%D8%AE%D8%B7%D8%A9%20%D8%A7%D9%84%D9%85%D8%A4%D8%B3%D8%B3%D8%A7%D8%AA">تواصل للتفعيل</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="faq" style="background:var(--bg2)">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>الأسئلة الشائعة</h2>
+    </div>
+    <div class="faq">
+      <details>
+        <summary>هل أحتاج بطاقة بنكية للتجربة المجانية؟</summary>
+        <p>لا. التجربة 14 يوماً مجاناً على خطة المبتدئة بلا بطاقة بنكية، وبعد انتهائها تتواصل مع الدعم للتفعيل اليدوي.</p>
+      </details>
+      <details>
+        <summary>هل يعمل مع إنستجرام؟</summary>
+        <p>نعم — فيسبوك وإنستجرام (صفحات وحسابات أعمال مرتبطة بالصفحة)، مع النشر والجدولة والتحليلات.</p>
+      </details>
+      <details>
+        <summary>هل أستطيع استخدام أي نموذج ذكاء اصطناعي؟</summary>
+        <p>نعم. المنصة تقبل أي Gateway متوافق مع OpenAI — مثل Vercel AI Gateway وCloudflare وOpenRouter وLiteLLM — أو خادم خاص برابط عام، وبأي موديل تختاره.</p>
+      </details>
+      <details>
+        <summary>كيف ألغي اشتراكي أو أحذف بياناتي؟</summary>
+        <p>راسل الدعم على <a class="mono" dir="ltr" href="mailto:support@mad3oom.com">support@mad3oom.com</a> للإلغاء، أو بريد الخصوصية <a class="mono" dir="ltr" href="mailto:info@mad3oom.com">info@mad3oom.com</a> لطلبات حذف البيانات — وتفاصيل الطلب موضحة في <a href="pages/data-deletion.html">صفحة حذف البيانات</a>.</p>
+      </details>
+      <details>
+        <summary>هل بياناتي ورموز الوصول آمنة؟</summary>
+        <p>نعم. رموز Meta ومفاتيح الذكاء الاصطناعي تُشفَّر (AES-256-GCM) ولا تُخزن نصياً أبداً، والصلاحيات تُفرض من قاعدة البيانات عبر Row Level Security.</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="cta-band">
+      <h2>جاهز توفّر ساعات كل أسبوع؟</h2>
+      <p>ابدأ تجربتك المجانية اليوم — بلا بطاقة بنكية.</p>
+      <a class="btn" href="pages/signup.html">أنشئ حسابك مجاناً</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap foot-grid">
+    <div>
+      <h4>مدعوم — مركز القيادة الاجتماعي</h4>
+      <p>منصة عربية لإدارة السوشيال ميديا والنشر التلقائي.</p>
+    </div>
+    <div>
+      <h4>المنتج</h4>
+      <p><a href="#features">المميزات</a><br><a href="#pricing">الخطط</a><br><a href="#faq">الأسئلة الشائعة</a></p>
+    </div>
+    <div>
+      <h4>قانوني</h4>
+      <p><a href="pages/privacy.html">سياسة الخصوصية</a><br><a href="pages/terms.html">شروط الخدمة</a><br><a href="pages/data-deletion.html">حذف البيانات</a></p>
+    </div>
+    <div>
+      <h4>تواصل</h4>
+      <p>الدعم: <a class="mono" dir="ltr" href="mailto:support@mad3oom.com">support@mad3oom.com</a><br>الخصوصية: <a class="mono" dir="ltr" href="mailto:info@mad3oom.com">info@mad3oom.com</a></p>
+    </div>
+  </div>
+  <div class="wrap" style="margin-top:24px;color:#5b7290;font-size:13px">© 2026 مدعوم — جميع الحقوق محفوظة.</div>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="js/supabase/config.js"></script>
+<script src="js/supabase/client.js"></script>
+<script>
+/* المستخدم المسجَّل يُحوَّل للوحة مباشرةً — الصفحة للزوار الجدد. */
+(function () {
+  try {
+    if (!window.sb || !window.supabase) return;
+    window.sb.auth.getSession().then(function (res) {
+      if (res && res.data && res.data.session) window.location.replace('pages/dashboard.html');
+    }).catch(function () {});
+  } catch (e) { /* صفحة الهبوط تعمل بلا جلسة */ }
+})();
+</script>
 </body>
 </html>

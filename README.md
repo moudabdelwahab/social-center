@@ -79,9 +79,9 @@ npm run lint           # فحص صياغة كل ملفات JS
    - Deauthorize Callback URL: `.../functions/v1/meta-deauthorize`
    - Data Deletion Request URL: `.../functions/v1/meta-data-deletion`
    - App Domains: `social.md3.in` + روابط سياسة الخصوصية وحذف البيانات.
-   - **قبل App Review:** استبدل `PRIVACY_CONTACT_EMAIL` في
-     `pages/data-deletion.html` و `pages/privacy.html` ببريد الخصوصية
-     الحقيقي — حالياً عنوان نائب واضح وليس بريداً فعلياً.
+   - **بريد الخصوصية والدعم (حقيقيان منذ المرحلة 1):** الخصوصية
+     `info@mad3oom.com` في `pages/data-deletion.html` و `pages/privacy.html`،
+     والدعم `support@mad3oom.com` في `pages/terms.html`.
 5. **جدولة الـWorker:** راجع التعليق في نهاية migration
    `20260923150000` (pg_cron كل 5 دقائق عبر `WORKER_SECRET` من Vault)،
    أو شغّل `meta-worker` يدوياً من صفحة العمليات (زر «تشغيل الـWorker الآن»).

@@ -109,12 +109,26 @@ async function succeedJob(admin: ReturnType<typeof adminClient>, job: Job, extra
   return { ok: true };
 }
 
-/** تجديد رمز مستخدم يقترب من الانتهاء (7 أيام) عبر fb_exchange_token. */
+/** تجديد رمز مستخدم يقترب من الانتهاء (7 أيام) عبر fb_exchange_token.
+    اتصالات بلا token_expires_at (حصلت فعلياً قبل إصلاح الـ callback)
+    تُجدَّد إن كان عمر الرمز فوق 50 يوماً — مع ختم محاولة واحدة كل
+    24 ساعة حتى لا يضرب Meta كل 5 دقائق عند الفشل المتكرر. */
 async function refreshTokenIfNeeded(admin: ReturnType<typeof adminClient>, workspaceId: string) {
   for (const conn of await listConnections(workspaceId)) {
-    if (!conn.token_expires_at) continue;
-    const daysLeft = (new Date(conn.token_expires_at).getTime() - Date.now()) / 864e5;
-    if (daysLeft > 7) continue;
+    const attemptedAt = conn.token_refresh_attempted_at
+      ? new Date(conn.token_refresh_attempted_at).getTime()
+      : 0;
+    if (Date.now() - attemptedAt < 864e5) continue;
+    let needRefresh = false;
+    if (!conn.token_expires_at) {
+      // تاريخ انتهاء مجهول: قدّر عمر الرمز من آخر لمسة للصف.
+      const touchedAt = new Date(conn.updated_at ?? conn.created_at ?? Date.now()).getTime();
+      needRefresh = (Date.now() - touchedAt) / 864e5 > 50;
+    } else {
+      const daysLeft = (new Date(conn.token_expires_at).getTime() - Date.now()) / 864e5;
+      needRefresh = daysLeft <= 7;
+    }
+    if (!needRefresh) continue;
     try {
       const token = await userToken(conn);
       const data = await graphGet('meta-worker', 'refresh_token', '/oauth/access_token', {
@@ -123,11 +137,15 @@ async function refreshTokenIfNeeded(admin: ReturnType<typeof adminClient>, works
       });
       await admin.from('meta_connections').update({
         user_token_enc: await encryptToken(data.access_token as string),
-        token_expires_at: new Date(Date.now() + Number(data.expires_in) * 1000).toISOString(),
+        token_expires_at: new Date(Date.now() + Number(data.expires_in ?? 5184000) * 1000).toISOString(),
+        token_refresh_attempted_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       }).eq('id', conn.id);
     } catch (e) {
       console.error('[meta-worker] token refresh failed for workspace', workspaceId, (e as Error).message);
+      await admin.from('meta_connections').update({
+        token_refresh_attempted_at: new Date().toISOString(),
+      }).eq('id', conn.id);
       await admin.from('notifications').insert({
         workspace_id: workspaceId, type: 'token_expiring',
         title: 'تعذّر تجديد رمز Meta', body: 'أعد ربط الحساب قبل انتهاء الرمز.',
@@ -392,7 +410,7 @@ async function runAiGenerate(admin: ReturnType<typeof adminClient>, job: Job) {
     return await succeedJob(admin, job, { payload: { ...job.payload, skipped: 'rule_inactive' } });
   }
   try {
-    const out = await generatePostText(admin, String(rule.user_id), {
+    const out = await generatePostText(admin, String(rule.workspace_id), {
       topic: String(rule.prompt_template),
       tone: String(rule.tone ?? ''),
       platform: String(rule.platform ?? 'meta'),
@@ -474,8 +492,26 @@ Deno.serve(async (req: Request) => {
 
   const results: { job: number; action: string; ok: boolean; error?: string }[] = [];
   const workspaces = new Set<string>();
+  // حارس الاشتراك: مهام مساحة منتهية الاشتراك لا تُنفَّذ — تُفشل
+  // برسالة فوترة واضحة بدل استهلاك خدمة لم تُدفع.
+  const wsIds = [...new Set((jobs ?? []).map((j) => String((j as Job).workspace_id)))];
+  const blockedWs = new Set<string>();
+  if (wsIds.length) {
+    const { data: subs } = await admin.from('subscriptions')
+      .select('workspace_id, status, ends_at').in('workspace_id', wsIds);
+    const live = new Set((subs ?? [])
+      .filter((s) => (s.status === 'trialing' || s.status === 'active')
+        && (!s.ends_at || new Date(s.ends_at as string).getTime() > Date.now()))
+      .map((s) => String(s.workspace_id)));
+    for (const id of wsIds) if (!live.has(id)) blockedWs.add(id);
+  }
   for (const job of (jobs ?? []) as Job[]) {
     workspaces.add(job.workspace_id);
+    if (blockedWs.has(job.workspace_id)) {
+      const r = await failJob(admin, job, 'اشتراك مساحة العمل منتهٍ — فعّل خطتك للمتابعة', 'billing');
+      results.push({ job: job.id, action: job.action, ok: r.ok, error: r.error });
+      continue;
+    }
     await admin.from('jobs').update({ status: 'processing', started_at: new Date().toISOString() }).eq('id', job.id);
     let r: { ok: boolean; error?: string };
     if (job.action === 'publish_post') r = await runPublish(admin, job);

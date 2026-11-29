@@ -13,6 +13,8 @@ const sb = (() => {
 /* تحويل أخطاء Supabase إلى رسائل عربية واضحة — التفاصيل التقنية تبقى في Console */
 function mapDbError(err) {
   const m = (err?.message || '').toLowerCase();
+  // أخطاء trigger الإنفاذ (P0001) رسائلها عربية جاهزة للعرض.
+  if (err?.code === 'P0001' && err.message) return err.message;
   if (m.includes('invalid login')) return 'البريد الإلكتروني أو كلمة المرور غير صحيحة';
   if (m.includes('already registered') || m.includes('already been registered')) return 'هذا البريد مسجل مسبقًا — جرّب تسجيل الدخول';
   if (m.includes('email not confirmed')) return 'يجب تأكيد البريد الإلكتروني أولًا — راجع صندوق الوارد';
